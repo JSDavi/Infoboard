@@ -1,5 +1,8 @@
 {
   "Analista Exemplo": {
-    "ramal": "1001"
+    "npxCode": "4422002",
+    "ramal": "2009",
+    "pbxUsername": "852009.exemplo",
+    "departamento": "InfoBrasil_Suporte"
   }
 }

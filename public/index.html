@@ -135,7 +135,7 @@
   <!-- FontAwesome para ícones -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <!-- Estilos customizados (Omnichannel Split Screen) -->
-  <link rel="stylesheet" href="style.css?v=6.6.16">
+  <link rel="stylesheet" href="style.css?v=6.6.53">
 </head>
 <body>
   <div class="wallboard-container">
@@ -150,12 +150,16 @@
       <div class="header-left">
         <div class="logo-wrapper">
           <div class="logo-heading">
-            <span class="logo-text">NPX &amp; PrixChat</span>
-            <span class="badge-live">OMNICHANNEL</span>
+            <span class="logo-text">InfoBoard</span>
           </div>
-          <span id="app-version" class="app-version" title="Consultando data da instalação" aria-label="Versão 1.2.7. Consultando data da instalação" tabindex="0">Versão 1.2.7</span>
+          <span id="app-version" class="app-version" title="Consultando data da instalação" aria-label="Versão 1.3.0. Consultando data da instalação" tabindex="0">Versão 1.3.0</span>
         </div>
-        <h1 class="header-title">Monitoramento Unificado de Atendimento <button onclick="startTutorial()" title="Ver Tutorial de Ajuda" style="background:rgba(255,255,255,0.15);border:1px solid rgba(255,255,255,0.3);border-radius:50%;cursor:pointer;color:rgba(255,255,255,0.85);font-size:0.85rem;width:22px;height:22px;padding:0;vertical-align:middle;transition:all 0.2s;display:inline-flex;align-items:center;justify-content:center;" onmouseover="this.style.background='rgba(255,255,255,0.3)';this.style.color='white'" onmouseout="this.style.background='rgba(255,255,255,0.15)';this.style.color='rgba(255,255,255,0.85)'"><i class="fa-solid fa-question" style="font-size:0.7rem;"></i></button></h1>
+        <div class="header-title">
+          <h1>Monitoramento Unificado de Atendimento</h1>
+          <button type="button" class="help-button" onclick="startTutorial()" aria-label="Ver tutorial de ajuda" title="Ver tutorial de ajuda">
+            <i class="fa-solid fa-question" aria-hidden="true"></i>
+          </button>
+        </div>
       </div>
       
       <div class="header-right">
@@ -191,10 +195,17 @@
     <main class="omnichannel-split-container">
       
       <!-- METADE ESQUERDA: TELEFONIA NPX (50% da tela, com 2 colunas de 25%) -->
-      <section class="channel-half voice-channel" id="voice-half">
+      <section class="channel-half voice-channel" id="voice-half" data-voice-view="balanced">
         <div class="channel-header voice-theme">
           <h2><i class="fa-solid fa-phone-volume"></i> Voz (NPX Manager)</h2>
-          <span class="channel-summary-badge" id="voice-summary-count">0 Online</span>
+          <div class="voice-header-actions">
+            <div class="voice-view-switch" role="group" aria-label="Visualização das filas de Voz">
+              <button type="button" data-voice-mode="support" aria-pressed="false" title="Foco no Suporte">Suporte</button>
+              <button type="button" data-voice-mode="balanced" aria-pressed="true">Equilibrado</button>
+              <button type="button" data-voice-mode="others" aria-pressed="false" title="Foco nas outras filas">Outras filas</button>
+            </div>
+            <span class="channel-summary-badge" id="voice-summary-count">0 Online</span>
+          </div>
         </div>
         
         <!-- Duas Zonas de Arrasto para os Blocos de Voz -->
@@ -205,7 +216,10 @@
             <section id="InfoBrasil_Suporte" class="dept-column" draggable="true">
               <div class="dept-header">
                 <h2 class="suporte-theme" style="display:flex; align-items:center; gap:10px; margin:0;"><i class="fa-solid fa-headset"></i> Suporte</h2>
-                <span class="online-badge" id="suporte-online-badge">0 Online</span>
+                <div class="support-online-badges" id="suporte-online-badge" role="group" aria-label="Analistas online no Suporte" title="Cada analista conta uma vez. Se estiver conectado no PBX, aparece na contagem PBX.">
+                  <span class="online-badge support-online-npx">NPX <span id="suporte-online-npx">—</span></span>
+                  <span class="online-badge support-online-pbx">PBX <span id="suporte-online-pbx">—</span></span>
+                </div>
               </div>
               
               <!-- KPI de Fila e Espera -->
@@ -219,6 +233,8 @@
                   <span class="kpi-val-time" id="suporte-wait">00:00</span>
                 </div>
               </div>
+
+              <p id="suporte-queue-status" class="queue-data-status" role="status"></p>
 
               <!-- Chamadas Atualmente na Fila -->
               <div class="waiting-list-section" id="suporte-waiting-section" style="display: none;">
@@ -322,7 +338,7 @@
               <span class="radar-title">SEFAZ</span>
             </div>
             <div class="radar-header-right" style="display:flex; align-items:center;">
-              <span class="sefaz-global-badge status-unknown" id="sefaz-global-badge"><i class="fa-solid fa-circle-question"></i> SEM DADOS</span>
+              <span class="sefaz-global-badge status-unknown" id="sefaz-global-badge"><i class="fa-solid fa-circle-question" aria-hidden="true"></i><span>SEM DADOS</span></span>
             </div>
           </div>
 
@@ -374,31 +390,120 @@
         </div>
       </section>
 
-      <!-- METADE DIREITA: ATENDIMENTOS CHAT PRIXCHAT (50% da tela, Kanban de WhatsApp) -->
       <section class="channel-half chat-channel" id="chat-half">
-        <!-- Botão flutuante de Pausar/Retomar Carrossel no topo direito do setor de chat -->
-        <button id="carousel-toggle-btn" onclick="toggleCarousel()" title="Pausar/Retomar carrossel" class="carousel-toggle-btn">
-          <i class="fa-solid fa-pause" id="carousel-toggle-icon"></i>
-        </button>
-        
-        <div class="channel-header chat-theme">
-          <h2><i class="fa-brands fa-whatsapp"></i> Chat (PrixChat Atendimentos)</h2>
-          <div class="chat-header-indicators">
-            <span class="channel-summary-badge" id="chat-summary-count">0 Ativos</span>
-          </div>
+        <div class="prix-panels" id="prix-panels">
+          <section class="prix-overview prix-pane" id="prix-overview" aria-labelledby="prix-heading">
+            <div class="channel-header chat-theme">
+              <h2 id="prix-heading"><i class="fa-brands fa-whatsapp" aria-hidden="true"></i>PrixChat</h2>
+              <div class="chat-header-indicators">
+                <span class="channel-summary-badge" id="chat-summary-count">— ativos</span>
+                <span class="channel-summary-badge prix-tv-pending" id="chat-summary-pending">— aguardando</span>
+                <span class="channel-summary-badge prix-unavailable">Sem dados do chat</span>
+                <a class="prix-open-link" href="https://app.prixchat.com.br/" target="_blank" rel="noopener noreferrer">
+                  <span>Abrir PrixChat</span><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                  <span class="visually-hidden"> em nova aba</span>
+                </a>
+                <button type="button" class="prix-settings-btn" popovertarget="prix-settings" aria-label="Ordenação dos analistas" title="Ordenação dos analistas">
+                  <i class="fa-solid fa-gear" aria-hidden="true"></i>
+                </button>
+                <button type="button" id="carousel-toggle-btn" onclick="toggleCarousel()" title="Pausar carrossel" aria-label="Pausar carrossel" aria-pressed="false" class="carousel-toggle-btn" hidden>
+                  <i class="fa-solid fa-pause" id="carousel-toggle-icon" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="prix-pane-move" draggable="true" aria-label="Mover PrixChat para baixo" title="Arraste ou clique para trocar a posição">
+                  <i class="fa-solid fa-grip-lines" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+            <div class="chat-kanban-board" id="chat-kanban-board" tabindex="-1" role="region" aria-label="Quadro do PrixChat">
+              <div class="loading-state">Conectando ao PrixChat...</div>
+            </div>
+          </section>
+          <div class="prix-splitter" id="prix-splitter" role="separator" tabindex="0" aria-label="Altura do painel superior"
+            aria-orientation="horizontal" aria-controls="prix-overview" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" title="Arraste para ajustar a altura"></div>
+          <section class="prix-secondary prix-pane installations-pane" id="prix-reserved" aria-labelledby="installations-heading">
+            <div class="channel-header tef-theme">
+              <h2 id="installations-heading"><i class="fa-solid fa-credit-card" aria-hidden="true"></i> Monitor TEF</h2>
+              <div class="chat-header-indicators">
+                <span class="channel-summary-badge installations-urgent" id="installations-urgent" hidden></span>
+                <a class="prix-open-link" href="https://smartpos-infobrasil.ai.studio/" target="_blank" rel="noopener noreferrer">
+                  Acompanhar <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                  <span class="visually-hidden"> TEF e SmartPOS em nova aba</span>
+                </a>
+                <button type="button" class="prix-settings-btn" id="installations-scroll-toggle"
+                  aria-label="Pausar rolagem automática" title="Pausar rolagem automática"
+                  aria-controls="installations-queue" hidden>
+                  <i class="fa-solid fa-pause" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="prix-pane-move" draggable="true" aria-label="Mover Monitor TEF para cima" title="Arraste ou clique para trocar a posição">
+                  <i class="fa-solid fa-grip-lines" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+            <p id="installations-status" class="installations-status" role="status">Conectando à fila de instalações…</p>
+            <ul id="installations-queue" class="installations-queue"></ul>
+          </section>
         </div>
 
-        <!-- Grade Kanban do PrixChat (Exatamente o visual do seu print) -->
-        <div class="chat-kanban-board" id="chat-kanban-board">
-          <div class="loading-state">Conectando ao PrixChat...</div>
+        <div class="prix-settings" id="prix-settings" popover>
+          <fieldset aria-describedby="prix-order-scope">
+            <legend>Ordenação dos analistas</legend>
+            <p id="prix-order-scope">Vale para todas as colunas.</p>
+            <label><input type="radio" name="prix-order" value="livre" checked> Livre</label>
+            <label><input type="radio" name="prix-order" value="alfabetica"> Alfabética (A–Z)</label>
+            <label><input type="radio" name="prix-order" value="atendimentos"> Mais atendimentos primeiro</label>
+            <label><input type="radio" name="prix-order" value="menos-atendimentos"> Menos atendimentos primeiro</label>
+          </fieldset>
+          <form id="prix-reorder" class="prix-reorder" hidden>
+            <label for="prix-reorder-card">Card</label>
+            <select id="prix-reorder-card" name="card" required></select>
+            <label for="prix-reorder-column">Coluna de destino</label>
+            <select id="prix-reorder-column" name="column">
+              <option value="0">Coluna 1</option>
+              <option value="1">Coluna 2</option>
+              <option value="2">Coluna 3</option>
+            </select>
+            <label for="prix-reorder-before">Posição</label>
+            <select id="prix-reorder-before" name="before"></select>
+            <button type="submit">Mover card</button>
+            <output id="prix-reorder-result" role="status"></output>
+          </form>
         </div>
+
+        <dialog class="prix-details" id="installation-details" aria-labelledby="installation-client">
+          <div class="prix-details-header">
+            <div>
+              <h2 id="installation-client"></h2>
+              <p id="installation-platform"></p>
+            </div>
+            <form method="dialog"><button aria-label="Fechar detalhes da instalação">×</button></form>
+          </div>
+          <dl id="installation-fields" class="installation-fields"></dl>
+        </dialog>
+        <dialog class="prix-details" id="prix-details" aria-labelledby="prix-details-title" aria-describedby="prix-details-summary">
+          <div class="prix-details-header">
+            <div>
+              <h2 id="prix-details-title"></h2>
+              <p id="prix-details-summary"></p>
+            </div>
+            <form method="dialog">
+              <button type="submit" aria-label="Fechar detalhes" autofocus><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            </form>
+          </div>
+          <ul class="prix-details-list" id="prix-details-list"></ul>
+        </dialog>
       </section>
 
     </main>
 
     <!-- Ticker Bar Flutuante para Escala de Sábado, Sobreaviso e Férias -->
-    <div id="ticker-bar" class="ticker-bar">
-      <div class="ticker-content-wrap">
+    <div id="ticker-bar" class="ticker-bar" data-scroll-mode="manual">
+      <div class="ticker-controls">
+        <button type="button" id="ticker-motion-btn" class="ticker-motion-btn" aria-label="Animar escala" aria-controls="ticker-viewport">Animar</button>
+        <button type="button" id="pause-events-btn" class="ticker-motion-btn ticker-events-btn" popovertarget="ticker-events" aria-label="Eventos" title="Eventos">
+          <i class="fa-solid fa-calendar-day" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div id="ticker-viewport" class="ticker-content-wrap" role="region" aria-label="Escala e sobreaviso" tabindex="0">
         <div id="ticker-text" class="ticker-text">Carregando dados da escala de sábados e sobreaviso...</div>
       </div>
       <div class="ticker-clock-widget">
@@ -415,12 +520,17 @@
         <span id="ticker-time">00:00:00</span>
       </div>
     </div>
+    <div id="ticker-events" class="ticker-events" popover>
+      <p id="ticker-event-status">Carregando agenda…</p>
+      <button type="button" id="show-current-event" disabled>Mostrar evento vigente</button>
+      <button type="button" id="toggle-event-notices">Pausar avisos</button>
+    </div>
   </div>
 
     <!-- Script JS -->
-    <script src="agent-state.js?v=1.0.4"></script>
-    <script src="chat-slots.js?v=1.0.1"></script>
-    <script src="app.js?v=3.8.2"></script>
+    <script src="agent-state.js?v=1.0.6"></script>
+    <script src="chat-slots.js?v=1.0.4"></script>
+    <script src="app.js?v=3.8.32"></script>
     <script src="version-display.js?v=1.0.2"></script>
     <script src="beatrix-launcher.js?v=1.0.1"></script>
   <!-- Intro.js JS e Logica do Onboarding -->
@@ -467,12 +577,12 @@
           {
             element: document.querySelector('#chat-half') || document.body,
             title: '&#128172; Painel de Chat (PRIX)',
-            intro: 'Aqui ficam os cards de atendimento do PRIX em tempo real, organizados em colunas.<br><br>&#128204; <b>Fixar card:</b> clique no ícone de pino para manter um atendimento sempre vis&#237;vel no topo.<br><br>&#128196; <b>Agrupar cards:</b> use o bot&#227;o de agrupamento para juntar atendimentos do mesmo analista.'
+            intro: 'Clique no nome do analista para ver as conversas ou no pino para fixar a posição. No modo Livre, arraste os cards ou use Mover card na engrenagem. O card Pendentes aparece quando há clientes aguardando.'
           },
           {
-            element: document.querySelector('.carousel-pause-btn') || document.querySelector('#chat-half') || document.body,
+            element: document.querySelector('#carousel-toggle-btn') || document.querySelector('#chat-half') || document.body,
             title: '&#9646;&#9646; Pausar Carrossel',
-            intro: 'O painel de chat roda automaticamente para mostrar todos os atendimentos. Clique no bot&#227;o <b>&#9646;&#9646; Pausar</b> para congelar o carrossel e analisar um atendimento com calma sem que a tela mude.'
+            intro: 'Quando os analistas não cabem na área de chat, o carrossel alterna a lista automaticamente. Clique no bot&#227;o <b>&#9646;&#9646; Pausar</b> para congelar o carrossel e analisar um atendimento com calma sem que a tela mude.'
           }
         ]
       });
@@ -493,6 +603,7 @@
   <style>
     .event-overlay {
       position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+      inset: 0; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
       background: radial-gradient(circle at center, #1e1b4b 0%, #0f172a 100%);
       z-index: 99999;
       display: flex; flex-direction: column; justify-content: center; align-items: center;
@@ -500,6 +611,7 @@
       transition: opacity 0.6s cubic-bezier(0.4, 0, 0.2, 1), transform 0.6s cubic-bezier(0.4, 0, 0.2, 1);
       opacity: 0; pointer-events: none; transform: scale(1.1);
     }
+    .event-overlay:not([open]) { display: none; }
 
     /* Padrão de fundo animado sutil */
     .event-overlay::before {
@@ -512,7 +624,7 @@
     @keyframes panBg { from { background-position: 0 0; } to { background-position: 60px 60px; } }
 
     .event-overlay.active {
-      opacity: 1; pointer-events: auto; transform: scale(1);
+      opacity: 1; pointer-events: auto; transform: none;
     }
 
     .event-overlay-content { text-align: center; max-width: 95%; position: relative; }
@@ -601,7 +713,11 @@
     }
   </style>
 
-  <div id="event-overlay" class="event-overlay">
+  <dialog id="event-overlay" class="event-overlay" aria-labelledby="event-overlay-title">
+    <div class="event-overlay-actions">
+      <button type="button" id="pause-current-event">Pausar avisos</button>
+      <form method="dialog"><button type="submit" autofocus>Fechar</button></form>
+    </div>
     <div class="event-overlay-content">
       <div class="event-icon"><i class="fa-solid fa-champagne-glasses"></i></div>
       <div id="event-overlay-date" class="event-date-tag"></div>
@@ -610,7 +726,7 @@
       <p id="event-overlay-obs"></p>
       <div id="event-overlay-participants" class="event-participants-grid"></div>
     </div>
-  </div>
+  </dialog>
 
 </body>
 </html>

@@ -10,15 +10,17 @@ const rateLimit = require('express-rate-limit');
 const { getNpxSipRegistration, getAgentConnectionState, getAgentPriority, getAgentCategory } = require('./public/agent-state');
 const { fetchPublicSefazStatuses } = require('./sefaz-public');
 const { reconcileAgentQueues } = require('./reconcile-agent-queues');
-const { applyPbxObservationToAgent } = require('./pbx-agent-state');
+const { applyPbxObservationToAgent, getMappedPbxObservation } = require('./pbx-agent-state');
 const { getPanelAccess, filterPanelData } = require('./infoboard-access');
 const { withNpxMonitorObservation } = require('./npx-monitor-state');
 const { safeError, upstreamOptions, validatedUpstreamBaseUrl, sameOriginRedirect, isAllowedApiOrigin } = require('./server-security');
 const { startSerialPolling } = require('./async-control');
 const { readInstallationInfo } = require('./installation-info');
+const { startSmartposQueue } = require('./smartpos-queue');
 
 // Carrega variáveis de ambiente
 dotenv.config();
+const readSmartposQueue = startSmartposQueue(process.env.SMARTPOS_API_KEY?.trim());
 
 // Previne quedas do processo por erros não tratados de rede/rejeições de Promise
 process.on('uncaughtException', (err) => {
@@ -233,25 +235,6 @@ function loadAnalystsMap() {
   return {};
 }
 
-// Helper para buscar extensão por busca exata ou parcial (ex: "Davi Oliveira" mapeado, mas NPX retorna "Davi")
-function getExtension(agentName, map) {
-  if (!agentName) return null;
-  const getVal = (v) => typeof v === 'object' ? v.ramal : v;
-  
-  // 1. Busca exata
-  if (map[agentName]) return getVal(map[agentName]);
-  
-  // 2. Busca parcial resiliente
-  const nameLower = agentName.toLowerCase().trim();
-  for (const [key, val] of Object.entries(map)) {
-    const keyLower = key.toLowerCase().trim();
-    if (keyLower.includes(nameLower) || nameLower.includes(keyLower)) {
-      return getVal(val);
-    }
-  }
-  return null;
-}
-
 // Certificado TLS verificado por padrão; PBX legado requer opt-in explícito.
 const pbxHttpsAgent = new https.Agent({ rejectUnauthorized: process.env.PBX_TLS_REJECT_UNAUTHORIZED !== 'false' });
 
@@ -408,6 +391,7 @@ async function startPbxApiMonitor() {
           }
 
           newPbxData[ramal] = {
+            username,
             status: mappedStatus,
             number: pbxNumber,
             duration: pbxDuration,
@@ -1019,21 +1003,12 @@ async function runUpdateCycle() {
           agent.npxQueuePresent = true;
           agent.npxSipRegistered = getNpxSipRegistration(agent, { explicitOnly: NPX_REQUIRE_SIP_CONFIRMATION });
           agent.npxRequireSipConfirmation = NPX_REQUIRE_SIP_CONFIRMATION;
-          const ramal = getExtension(agent.name, analystsMap);
+          const { ramal, pbxInfo, mappedQueue } = getMappedPbxObservation(agent, analystsMap, pbxData);
           agent.ramal = ramal;
-          
-          // Encontra a configuração mapeada do analista
-          const mappedEntry = Object.entries(analystsMap).find(([k]) => {
-            const kLower = k.toLowerCase().trim();
-            const aNameLower = agent.name.toLowerCase().trim();
-            return kLower.includes(aNameLower) || aNameLower.includes(kLower);
-          });
-          const val = mappedEntry ? mappedEntry[1] : null;
-          const dept = val && typeof val === 'object' ? val.departamento : 'InfoBrasil_Suporte';
-          // O registro do ramal independe da fila NPX exibida. Um dispositivo
-          // desregistrado deve ter o mesmo estado em qualquer setor.
+          // Um ramal registrado complementa a fila configurada. Quando não há
+          // setor mapeado, a observação acompanha a fila atual do NPX.
           applyPbxObservationToAgent(agent, {
-            pbxInfo: pbxData[ramal], ramal, mappedQueue: dept, currentQueue: key
+            pbxInfo, ramal, mappedQueue: mappedQueue || key, currentQueue: key
           });
 
           // agent.status informa a situacao na fila, nao o registro SIP do MicroSIP.
@@ -1044,7 +1019,7 @@ async function runUpdateCycle() {
           // seu departamento cadastrado no mapa do PBX.
           const npxActiveHere = NPX_REQUIRE_SIP_CONFIRMATION &&
             getAgentConnectionState(agent).isNpxQueueOnline;
-          if (val && dept !== key && ramal && ['Free', 'Busy'].includes(pbxData[ramal]?.status) &&
+          if (mappedQueue && mappedQueue !== key && ['Free', 'Busy'].includes(pbxInfo?.status) &&
               !npxActiveHere) {
             pbxInOtherDepartment.add(agent);
             return;
@@ -1121,13 +1096,13 @@ async function runUpdateCycle() {
       prixMoments.forEach(ticket => {
         const contactName = ticket.contact?.name || 'Cliente';
         const lastMsg = ticket.lastMessage || '';
-        const updatedAt = ticket.updatedAt;
+        const ticketDate = new Date(ticket.updatedAt ?? NaN);
+        const lastInteractionAt = Number.isFinite(ticketDate.getTime()) ? ticketDate.toISOString() : null;
         const status = ticket.status;
         
-        let timeStr = '00:00';
+        let timeStr = '';
         let timeSec = 0;
-        if (updatedAt) {
-          const ticketDate = new Date(updatedAt);
+        if (lastInteractionAt) {
           const now = new Date();
           
           // Verifica se é o mesmo dia, mês e ano
@@ -1157,6 +1132,7 @@ async function runUpdateCycle() {
           client: contactName,
           msg: lastMsg,
           time: timeStr,
+          lastInteractionAt,
           sector: sector,
           timeSec: timeSec
         };
@@ -1852,7 +1828,7 @@ async function fetchSefazStatus() {
     }
   }
 
-  // A API não fornece timestamp da própria medição; este é o instante real da coleta pelo InfoBoard.
+  // Horário da coleta local. O coletor valida o horário de medição informado pelo provedor.
   next.lastUpdate = checkedAt;
   sefazDataCache = next;
 }
@@ -1909,7 +1885,8 @@ app.get('/api/data', (req, res) => {
       prixchat: { pending: [], agents: [] },
       sefaz: sefazDataCache,
       horarios: horariosCache,
-      hospedagens: hospedagensCache
+      hospedagens: hospedagensCache,
+      installations: readSmartposQueue()
     }, access, DEPARTMENTS));
   }
   const payload = {
@@ -1921,7 +1898,8 @@ app.get('/api/data', (req, res) => {
     status: { ...lastScrapedData.status, pbx: getPbxConnectionStatus() },
     sefaz: sefazDataCache,
     horarios: horariosCache,
-    hospedagens: hospedagensCache
+    hospedagens: hospedagensCache,
+    installations: readSmartposQueue()
   };
   // Reavalia validade da observacao tambem se um coletor estiver atrasado.
   if (NPX_REQUIRE_SIP_CONFIRMATION) reconcileAgentQueues(payload.departments);

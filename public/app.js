@@ -12,9 +12,10 @@ const safeChatSector = sector => {
   const value = String(sector ?? '').toLowerCase();
   return ['suporte', 'comercial', 'financeiro', 'sped'].includes(value) ? value : 'outros';
 };
-let chatCarouselIndex = 0; // Controla qual página de atendentes do chat está ativa
+let chatCarouselIndex = 0;
+let chatCarouselPages = 1;
 let lastChatData = null; // Armazena a última resposta real obtida do PrixChat
-// Agrupamento por Slots (0 = Esquerda, 1 = Centro, 2 = Direita) e Modos de Exibição
+// Agrupamento por slots (0 = esquerda, 1 = centro, 2 = direita).
 function readChatPreference(key, fallback) {
   try {
     return InfoBoardChatSlots.parseStoredObject(localStorage.getItem(key), fallback);
@@ -22,42 +23,339 @@ function readChatPreference(key, fallback) {
     return fallback; // Storage indisponível: inicia com preferências padrão.
   }
 }
-let chatSlotGroups = InfoBoardChatSlots.normalizeGroups(readChatPreference('chat_slot_groups', {}));
-let chatAnalystViewModes = readChatPreference('chat_analyst_view_modes', {});
-let pinPendingAlways = false; // Se verdadeiro, mantém a coluna de pendentes visível mesmo vazia
-let carouselPaused = false; // Controla se o carrossel está pausado
-let chatDragInProgress = false; // Mantém o DOM estável durante arraste de colunas
-let chatDraggedAnalystName = null;
-let expandedAnalysts = new Set(); // Armazena as chaves dos analistas com card expandido por clique
+const CHAT_LAYOUT_STORAGE = 'chat_slot_groups_v2';
+const CHAT_ORDER_STORAGE = 'chat_order';
+const PRIX_PANELS_STORAGE = 'prix_panels';
+const { PENDING_CARD } = InfoBoardChatSlots;
+const savedChatLayout = readChatPreference(CHAT_LAYOUT_STORAGE, null);
+let chatSlotGroups = savedChatLayout ? InfoBoardChatSlots.normalizeGroups(savedChatLayout) : null;
+let chatOrder = InfoBoardChatSlots.normalizeOrder(readChatPreference(CHAT_ORDER_STORAGE, {}).mode);
+const freeChatPlacements = new Map();
+let openChatAnalyst = null;
+let renderedChatDetails = '';
+let carouselPaused = false;
+let carouselUserChoice = false;
+let chatPointerDown = false;
+let chatDraggedCard = null;
+let chatDropTarget = null;
+const voiceCardMarkup = new WeakMap();
+const expandedAnalysts = new Set(); // Armazena as chaves dos analistas com card expandido por clique
+let dataRequestPending = false;
 
-function saveChatSlotGroups() {
+function saveChatPreference(key, value) {
   try {
-    localStorage.setItem('chat_slot_groups', JSON.stringify(chatSlotGroups));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // O painel segue funcionando em navegadores com armazenamento desabilitado.
   }
 }
 
-// Função para alternar modo compacto / detalhado de um analista
-window.toggleAnalystViewMode = function(name, e) {
-  if (e) {
-    e.stopPropagation();
-    e.preventDefault();
+let lastInstallationSnapshot;
+
+function canScrollInstallations(list) {
+  return list.clientHeight > 0 && list.scrollHeight - list.clientHeight > 1;
+}
+
+function updateInstallationScrollControl(list) {
+  document.getElementById('installations-scroll-toggle').hidden = !canScrollInstallations(list);
+}
+
+function advanceInstallationQueue(list, behavior = 'smooth') {
+  if (!canScrollInstallations(list)) return;
+  const limit = list.scrollHeight - list.clientHeight;
+  if (list.scrollTop >= limit - 1) {
+    list.scrollTo({ top: 0, behavior: 'instant' });
+    return;
   }
-  // Se não estiver definido, o padrão visual era 'full' para isolados e 'compact' para agrupados.
-  // Vamos inverter o estado salvo na memória. Se não tem nada salvo, assumimos que ele quer mudar para compact
-  const currentMode = chatAnalystViewModes[name] || 'full'; 
-  chatAnalystViewModes[name] = currentMode === 'compact' ? 'full' : 'compact';
-  localStorage.setItem('chat_analyst_view_modes', JSON.stringify(chatAnalystViewModes));
-  renderPrixChat(lastChatData);
-};
+
+  const top = list.getBoundingClientRect().top + list.clientTop;
+  const bottom = top + list.clientHeight;
+  let step = list.clientHeight * 0.8;
+  for (const row of list.children) {
+    const rect = row.getBoundingClientRect();
+    if (rect.top >= bottom) break;
+    if (rect.top > top + 1 && rect.bottom > bottom + 1) {
+      step = rect.top - top;
+      break;
+    }
+  }
+  list.scrollTo({ top: Math.min(limit, list.scrollTop + step), behavior });
+}
+
+function initInstallationList() {
+  const list = document.getElementById('installations-queue');
+  const toggle = document.getElementById('installations-scroll-toggle');
+  const dialog = document.getElementById('installation-details');
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let userEnabled;
+  let pointerOver = false;
+  let manualUntil = 0;
+  const enabled = () => userEnabled ?? !reducedMotion.matches;
+
+  function updateToggle() {
+    const label = enabled() ? 'Pausar rolagem automática' : 'Retomar rolagem automática';
+    toggle.setAttribute('aria-label', label);
+    toggle.title = label;
+    toggle.firstElementChild.classList.toggle('fa-pause', enabled());
+    toggle.firstElementChild.classList.toggle('fa-play', !enabled());
+  }
+
+  toggle.addEventListener('click', () => {
+    userEnabled = !enabled();
+    if (!userEnabled) list.scrollTo({ top: list.scrollTop, behavior: 'instant' });
+    updateToggle();
+  });
+  reducedMotion.addEventListener('change', updateToggle);
+  list.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'touch') return;
+    pointerOver = true;
+    list.scrollTo({ top: list.scrollTop, behavior: 'instant' });
+  });
+  list.addEventListener('pointerleave', () => { pointerOver = false; });
+  list.addEventListener('pointerdown', () => { manualUntil = Date.now() + 8000; });
+  list.addEventListener('click', openInstallationDetails);
+  new ResizeObserver(() => updateInstallationScrollControl(list)).observe(list);
+  updateToggle();
+  setInterval(() => {
+    if (!enabled() || document.hidden || pointerOver || list.contains(document.activeElement) ||
+        dialog.open || Date.now() < manualUntil) return;
+    advanceInstallationQueue(list, reducedMotion.matches ? 'instant' : 'smooth');
+  }, 4000);
+}
+
+function renderInstallations(snapshot = { status: 'unavailable' }) {
+  const status = document.getElementById('installations-status');
+  const list = document.getElementById('installations-queue');
+  const dialog = document.getElementById('installation-details');
+  const queue = snapshot.queue || [];
+  const time = snapshot.timestamp && new Date(snapshot.timestamp).toLocaleTimeString('pt-BR', {
+    hour: '2-digit', minute: '2-digit', timeZone: 'America/Fortaleza'
+  });
+  const summaries = {
+    connecting: 'Conectando à fila de instalações…',
+    unconfigured: 'Aguardando configuração da integração.',
+    unavailable: 'Fila de instalações indisponível no momento.',
+    restricted: 'Fila disponível na rede interna autorizada.',
+    stale: 'Dados desatualizados' + (time ? ' · Última atualização às ' + time : '')
+  };
+  const tef = queue.filter(item => item.platform === 'TEF').length;
+  const urgent = queue.filter(item => item.urgent).length;
+  const urgentBadge = document.getElementById('installations-urgent');
+  const urgentLabel = urgent === 1 ? '1 urgente' : `${urgent} urgentes`;
+  if (urgentBadge.textContent !== urgentLabel) urgentBadge.textContent = urgentLabel;
+  urgentBadge.hidden = snapshot.status !== 'ready' || urgent === 0;
+  const summary = snapshot.status !== 'ready' ? summaries[snapshot.status] || summaries.unavailable : (queue.length
+    ? `${queue.length} na fila · TEF ${tef} · SmartPOS ${queue.length - tef}`
+    : 'Nenhuma instalação pendente.');
+  if (status.textContent !== summary) status.textContent = summary;
+  status.dataset.state = snapshot.status;
+  if (JSON.stringify(lastInstallationSnapshot?.queue || []) !== JSON.stringify(queue)) {
+    const scrollTop = list.scrollTop;
+    const focusedIndex = list.contains(document.activeElement) ? document.activeElement.dataset.installationIndex : null;
+    const focusedItem = lastInstallationSnapshot?.queue?.[focusedIndex];
+    list.innerHTML = queue.map((item, index) => {
+      const waitStatus = item.urgent ? 'critical' : item.waitStatus === 'warning' ? 'warning' : 'normal';
+      const waitLabel = { critical: 'Urgente', warning: 'Atenção', normal: '' }[waitStatus];
+      return `
+      <li><button type="button" class="installation-row" data-wait-status="${waitStatus}" data-installation-index="${index}" aria-haspopup="dialog">
+        <span class="installation-platform" data-platform="${item.platform}">${item.platform}</span>
+        <span class="installation-client">
+          <strong class="installation-name">${escapePanelHtml(item.client)}</strong>
+          <span class="installation-owner">${escapePanelHtml(item.owner || 'Sem responsável')}</span>
+        </span>
+        <span class="installation-wait">
+          ${waitLabel ? `<span class="installation-wait-label">${waitLabel}</span>` : ''}
+          <span>${escapePanelHtml(installationWait(item) || '—')}</span>
+        </span>
+        <i class="fa-solid fa-angle-right" aria-hidden="true"></i>
+      </button></li>`;
+    }).join('');
+    list.scrollTop = scrollTop;
+    if (focusedItem) {
+      const index = queue.findIndex(item => item.client === focusedItem.client &&
+        item.platform === focusedItem.platform && item.requestedAt === focusedItem.requestedAt &&
+        item.reference === focusedItem.reference);
+      list.children[index]?.firstElementChild.focus({ preventScroll: true });
+    }
+    updateInstallationScrollControl(list);
+  }
+  if (snapshot.status === 'restricted' && dialog.open) dialog.close();
+  lastInstallationSnapshot = snapshot;
+}
+
+function installationWait(item) {
+  if (item.waiting) return item.waiting;
+  if (item.minutes == null) return '';
+  const minutes = Math.floor(item.minutes);
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+function openInstallationDetails(event) {
+  const button = event.target.closest('[data-installation-index]');
+  const item = button && lastInstallationSnapshot?.queue?.[Number(button.dataset.installationIndex)];
+  if (!item) return;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(item.requestedAt)
+    ? item.requestedAt.split('-').reverse().join('/')
+    : item.requestedAt.includes('T') && Number.isFinite(Date.parse(item.requestedAt))
+      ? new Date(item.requestedAt).toLocaleString('pt-BR', {
+        dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Fortaleza'
+      })
+      : item.requestedAt;
+  const fields = [
+    ['Situação', item.status || 'Pendente'],
+    ['Solicitação', item.reference],
+    ['Responsável', item.owner],
+    ['Adquirente', item.acquirer],
+    ['Terminais', item.terminals ?? 'Quantidade não informada'],
+    ['Solicitado em', date],
+    ['Tempo na fila', installationWait(item)]
+  ];
+  document.getElementById('installation-client').textContent = item.client;
+  document.getElementById('installation-platform').textContent = item.platform + (item.urgent ? ' · Urgente' : '');
+  document.getElementById('installation-fields').innerHTML = fields
+    .filter(([, value]) => value !== '')
+    .map(([label, value]) => `<div><dt>${label}</dt><dd>${escapePanelHtml(value)}</dd></div>`)
+    .join('');
+  document.getElementById('installation-details').showModal();
+}
+
+function initPrixPanels() {
+  const panels = document.getElementById('prix-panels');
+  const overview = document.getElementById('prix-overview');
+  const reserved = document.getElementById('prix-reserved');
+  const splitter = document.getElementById('prix-splitter');
+  const saved = readChatPreference(PRIX_PANELS_STORAGE, {});
+  const min = Number(splitter.getAttribute('aria-valuemin'));
+  const max = Number(splitter.getAttribute('aria-valuemax'));
+  let topPercent = 50;
+  let prixBelow = saved.prixBelow === true;
+  let resizeStart = null;
+  let draggedPane = null;
+
+  function setHeight(percent) {
+    topPercent = Math.round(Math.max(min, Math.min(max, percent)));
+    panels.style.setProperty('--prix-top-height', topPercent + 'fr');
+    panels.style.setProperty('--prix-bottom-height', (100 - topPercent) + 'fr');
+    splitter.setAttribute('aria-valuenow', topPercent);
+    splitter.setAttribute('aria-valuetext', topPercent + '% da altura disponível');
+  }
+
+  function setOrder() {
+    const first = prixBelow ? reserved : overview;
+    if (panels.firstElementChild !== first) {
+      panels.insertBefore(first, splitter);
+      panels.append(prixBelow ? overview : reserved);
+    }
+    splitter.setAttribute('aria-controls', first.id);
+    overview.querySelector('.prix-pane-move').setAttribute('aria-label', 'Mover PrixChat para ' + (prixBelow ? 'cima' : 'baixo'));
+    reserved.querySelector('.prix-pane-move').setAttribute('aria-label', 'Mover Monitor TEF para ' + (prixBelow ? 'baixo' : 'cima'));
+  }
+
+  function saveLayout() {
+    saveChatPreference(PRIX_PANELS_STORAGE, { topPercent, prixBelow });
+  }
+
+  function swapPanels(handle) {
+    prixBelow = !prixBelow;
+    setOrder();
+    saveLayout();
+    handle.focus({ preventScroll: true });
+  }
+
+  function endPaneDrag() {
+    draggedPane = null;
+    panels.querySelector('.prix-pane-drop-target')?.classList.remove('prix-pane-drop-target');
+  }
+
+  setHeight(Number.isFinite(saved.topPercent) ? saved.topPercent : 50);
+  setOrder();
+
+  splitter.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || resizeStart) return;
+    const height = panels.clientHeight - splitter.offsetHeight;
+    if (height <= 0) return;
+    event.preventDefault();
+    splitter.focus({ preventScroll: true });
+    resizeStart = { id: event.pointerId, y: event.clientY, percent: topPercent, height };
+    splitter.setPointerCapture(event.pointerId);
+  });
+  splitter.addEventListener('pointermove', event => {
+    if (event.pointerId !== resizeStart?.id) return;
+    setHeight(resizeStart.percent + (event.clientY - resizeStart.y) * 100 / resizeStart.height);
+  });
+  splitter.addEventListener('lostpointercapture', event => {
+    if (event.pointerId !== resizeStart?.id) return;
+    resizeStart = null;
+    saveLayout();
+  });
+  splitter.addEventListener('keydown', event => {
+    const next = { ArrowUp: topPercent - 5, ArrowDown: topPercent + 5, Home: min, End: max }[event.key];
+    if (!Number.isFinite(next)) return;
+    event.preventDefault();
+    setHeight(next);
+    saveLayout();
+  });
+
+  for (const pane of [overview, reserved]) {
+    const handle = pane.querySelector('.prix-pane-move');
+    handle.addEventListener('click', () => swapPanels(handle));
+    handle.addEventListener('dragstart', event => {
+      draggedPane = pane;
+      event.dataTransfer.setData('text/plain', pane.id);
+      event.dataTransfer.effectAllowed = 'move';
+    });
+    handle.addEventListener('dragend', endPaneDrag);
+    pane.addEventListener('dragover', event => {
+      if (!draggedPane || draggedPane === pane) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      pane.classList.add('prix-pane-drop-target');
+    });
+    pane.addEventListener('dragleave', event => {
+      if (!pane.contains(event.relatedTarget)) pane.classList.remove('prix-pane-drop-target');
+    });
+    pane.addEventListener('drop', event => {
+      if (!draggedPane || draggedPane === pane) return;
+      event.preventDefault();
+      const sourceHandle = draggedPane.querySelector('.prix-pane-move');
+      endPaneDrag();
+      swapPanels(sourceHandle);
+    });
+  }
+}
+
+function initVoiceView() {
+  const panel = document.getElementById('voice-half');
+  const controls = panel.querySelector('.voice-view-switch');
+  const buttons = [...controls.querySelectorAll('[data-voice-mode]')];
+  const support = document.getElementById('InfoBrasil_Suporte');
+  const others = document.getElementById('InfoBrasil_Outros_Setores');
+  const storageKey = 'voice_view';
+
+  function applyView(mode) {
+    panel.dataset.voiceView = mode;
+    support.classList.toggle('voice-compact', mode === 'others');
+    others.classList.toggle('voice-compact', mode === 'support');
+    for (const button of buttons) {
+      button.setAttribute('aria-pressed', String(button.dataset.voiceMode === mode));
+    }
+  }
+
+  const saved = readChatPreference(storageKey, {}).mode;
+  applyView(buttons.some(button => button.dataset.voiceMode === saved) ? saved : 'balanced');
+  controls.addEventListener('click', event => {
+    const button = event.target.closest('[data-voice-mode]');
+    if (!button) return;
+    const mode = button.dataset.voiceMode;
+    applyView(mode);
+    saveChatPreference(storageKey, { mode });
+  });
+}
 
 // Função para fixar/desafixar analista (compatível com slots)
-window.togglePinAgent = function(name, e) {
-  if (e) {
-    e.stopPropagation();
-    e.preventDefault();
-  }
+function togglePinAgent(name, event) {
+  event.stopPropagation();
   let foundInSlot = -1;
   for (let s in chatSlotGroups) {
     if (chatSlotGroups[s] && chatSlotGroups[s].includes(name)) {
@@ -70,113 +368,211 @@ window.togglePinAgent = function(name, e) {
     // Desafixa: remove do slot e volta ao carrossel rotativo
     chatSlotGroups[foundInSlot] = chatSlotGroups[foundInSlot].filter(n => n !== name);
   } else {
-    // Fixa no primeiro slot vago ou no slot 0
-    let targetSlot = 0;
-    for (let s = 0; s < 3; s++) {
-      if (!chatSlotGroups[s] || chatSlotGroups[s].length === 0) {
-        targetSlot = s;
-        break;
-      }
-    }
-    if (!chatSlotGroups[targetSlot]) chatSlotGroups[targetSlot] = [];
+    const targetSlot = event.currentTarget.closest('.chat-slot-zone').dataset.slotIndex;
     chatSlotGroups[targetSlot].push(name);
   }
 
-  saveChatSlotGroups();
+  saveChatPreference(CHAT_LAYOUT_STORAGE, chatSlotGroups);
   renderPrixChat(lastChatData);
-};
+}
 
-// --- DRAG & DROP DE ANALISTAS DO CHAT (AGRUPAMENTO POR COLUNA) ---
-window.handleChatDragStart = function(e, analystName) {
-  chatDragInProgress = true;
-  chatDraggedAnalystName = analystName;
-  e.dataTransfer.setData('text/plain', analystName);
-  e.dataTransfer.effectAllowed = 'move';
-  const col = e.target.closest('.chat-column');
-  if (col) {
-    setTimeout(() => {
-      if (chatDragInProgress && col.isConnected) col.classList.add('chat-dragging');
-    }, 0);
+function handleChatDragStart(event) {
+  chatDraggedCard = event.currentTarget.closest('[data-chat-card]');
+  event.dataTransfer.setData('text/plain', chatDraggedCard.dataset.chatCard);
+  event.dataTransfer.effectAllowed = 'move';
+  const card = chatDraggedCard;
+  requestAnimationFrame(() => {
+    if (chatDraggedCard !== card) return;
+    card.classList.add('chat-dragging');
+    card.closest('#chat-kanban-board').classList.add('chat-is-dragging');
+  });
+}
+
+function clearChatDropTarget() {
+  chatDropTarget?.zone.classList.remove('chat-drag-over');
+  chatDropTarget?.before?.classList.remove('chat-drop-before');
+  chatDropTarget = null;
+}
+
+function getChatDropTarget(event) {
+  const zone = event.currentTarget;
+  const cards = [...zone.children].filter(card => card !== chatDraggedCard);
+  const before = cards.find(card => {
+    const { top, height } = card.getBoundingClientRect();
+    return event.clientY < top + height / 2;
+  });
+  return { zone, cards, before };
+}
+
+function handleChatDragOver(event) {
+  if (!chatDraggedCard) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  const target = getChatDropTarget(event);
+  if (chatDropTarget?.zone === target.zone && chatDropTarget.before === target.before) return;
+  clearChatDropTarget();
+  chatDropTarget = target;
+  target.zone.classList.add('chat-drag-over');
+  target.before?.classList.add('chat-drop-before');
+}
+
+function handleChatDragLeave(event) {
+  if (chatDropTarget?.zone === event.currentTarget && !event.currentTarget.contains(event.relatedTarget)) {
+    clearChatDropTarget();
   }
-};
+}
 
-window.handleChatDragEnd = function(e) {
-  document.querySelectorAll('.chat-dragging').forEach(el => el.classList.remove('chat-dragging'));
-  document.querySelectorAll('.chat-drag-over').forEach(el => el.classList.remove('chat-drag-over'));
-  chatDraggedAnalystName = null;
-  if (chatDragInProgress) {
-    chatDragInProgress = false;
-    renderPrixChat(lastChatData);
+function finishChatDrag() {
+  if (!chatDraggedCard) return;
+  clearChatDropTarget();
+  chatDraggedCard.classList.remove('chat-dragging');
+  document.getElementById('chat-kanban-board').classList.remove('chat-is-dragging');
+  chatDraggedCard = null;
+  chatPointerDown = false;
+  renderPrixChat(lastChatData);
+}
+
+function handleChatDrop(event) {
+  if (!chatDraggedCard) return;
+  event.preventDefault();
+  const { zone, cards, before } = getChatDropTarget(event);
+  const manualOrder = chatOrder === 'livre';
+  const stayedInPlace = zone === chatDraggedCard.parentElement &&
+    (!manualOrder || (before || null) === chatDraggedCard.nextElementSibling);
+  if (!stayedInPlace) {
+    movePrixCard(
+      chatDraggedCard.dataset.chatCard, Number(zone.dataset.slotIndex),
+      manualOrder ? cards : [],
+      manualOrder ? before?.dataset.chatCard : undefined
+    );
   }
-};
+  finishChatDrag();
+}
 
-window.handleChatDragOver = function(e) {
-  e.preventDefault();
-  e.dataTransfer.dropEffect = 'move';
-  const target = e.currentTarget;
-  if (target && !target.classList.contains('chat-drag-over')) {
-    target.classList.add('chat-drag-over');
-  }
-};
-
-window.handleChatDragLeave = function(e) {
-  const target = e.currentTarget;
-  if (target) {
-    target.classList.remove('chat-drag-over');
-  }
-};
-
-window.handleChatDrop = function(e, slotIndex, targetAnalystName) {
-  e.preventDefault();
-  e.stopPropagation();
-  document.querySelectorAll('.chat-drag-over').forEach(el => el.classList.remove('chat-drag-over'));
-  document.querySelectorAll('.chat-dragging').forEach(el => el.classList.remove('chat-dragging'));
-
-  const draggedName = e.dataTransfer.getData('text/plain');
-  if (!draggedName || draggedName !== chatDraggedAnalystName) return;
-  if (!lastChatData?.agents?.some(agent => agent.name === draggedName && agent.tickets?.length > 0)) return;
-  if (targetAnalystName && !lastChatData.agents.some(agent => agent.name === targetAnalystName && agent.tickets?.length > 0)) return;
-  chatDragInProgress = false;
-  chatDraggedAnalystName = null;
-
-  const showPending = (lastChatData.pending?.length || 0) > 0 || pinPendingAlways;
-  const nextGroups = InfoBoardChatSlots.applyDropToGroups(
-    chatSlotGroups, draggedName, slotIndex, targetAnalystName, showPending
+function movePrixCard(card, slot, cards, before) {
+  chatSlotGroups = InfoBoardChatSlots.applyDropToGroups(
+    chatSlotGroups, card, slot, cards.map(item => item.dataset.chatCard), before
   );
-  if (JSON.stringify(nextGroups) !== JSON.stringify(chatSlotGroups)) {
-    chatSlotGroups = nextGroups;
-    saveChatSlotGroups();
+  saveChatPreference(CHAT_LAYOUT_STORAGE, chatSlotGroups);
+}
+
+function initPrixReorder(settings) {
+  const form = document.getElementById('prix-reorder');
+  const { card, column, before } = form.elements;
+  const result = document.getElementById('prix-reorder-result');
+  const cardName = name => name === PENDING_CARD ? 'Pendentes' : name;
+  const getActiveCards = () => [
+    ...(lastChatData?.pending?.length ? [PENDING_CARD] : []),
+    ...(chatOrder === 'livre' ? (lastChatData?.agents || [])
+      .filter(agent => agent.tickets?.length).map(agent => agent.name) : [])
+  ];
+  const getDestinationCards = () => chatOrder === 'livre'
+    ? [...document.querySelectorAll('#chat-kanban-board .chat-slot-zone[data-slot-index="' + column.value + '"] > [data-chat-card]')]
+      .filter(item => item.dataset.chatCard !== card.value)
+    : [];
+
+  function updatePositions() {
+    before.replaceChildren(new Option('Fim da coluna', ''), ...getDestinationCards()
+      .map(item => new Option('Antes de ' + cardName(item.dataset.chatCard), item.dataset.chatCard)));
+    before.disabled = chatOrder !== 'livre';
   }
-  renderPrixChat(lastChatData);
-};
 
-// Função para fixar/desafixar a exibição de pendentes
-window.togglePinPending = function() {
-  pinPendingAlways = !pinPendingAlways;
-  renderPrixChat(lastChatData);
-};
+  function updateCards() {
+    const selected = card.value;
+    const active = [...new Set(getActiveCards())];
+    form.hidden = active.length === 0;
+    card.replaceChildren(...active.map(name => new Option(cardName(name), name)));
+    if (active.includes(selected)) card.value = selected;
+    updatePositions();
+    result.textContent = '';
+  }
 
-// Função para pausar/retomar o carrossel de analistas do chat
-window.toggleCarousel = function() {
-  carouselPaused = !carouselPaused;
+  settings.addEventListener('toggle', event => {
+    if (event.newState === 'open') updateCards();
+  });
+  settings.addEventListener('change', event => {
+    if (event.target.name === 'prix-order') updateCards();
+  });
+  card.addEventListener('change', updatePositions);
+  column.addEventListener('change', updatePositions);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const name = card.value;
+    const destination = getDestinationCards();
+    if (!getActiveCards().includes(name) || (before.value && !destination.some(item => item.dataset.chatCard === before.value))) {
+      updateCards();
+      result.textContent = 'O quadro mudou. Selecione o destino novamente.';
+      return;
+    }
+    movePrixCard(name, Number(column.value), destination, before.value || undefined);
+    renderPrixChat(lastChatData);
+    updatePositions();
+    result.textContent = cardName(name) + ' movido para a coluna ' + (Number(column.value) + 1) + '.';
+  });
+}
+
+function setCarouselPaused(paused) {
+  carouselPaused = paused;
+  const button = document.getElementById('carousel-toggle-btn');
   const icon = document.getElementById('carousel-toggle-icon');
-  const btn  = document.getElementById('carousel-toggle-btn');
-  if (carouselPaused) {
-    icon.className = 'fa-solid fa-play';
-    btn.title = 'Retomar carrossel';
-    btn.classList.add('paused');
-  } else {
-    icon.className = 'fa-solid fa-pause';
-    btn.title = 'Pausar carrossel';
-    btn.classList.remove('paused');
-  }
+  const label = paused ? 'Retomar carrossel' : 'Pausar carrossel';
+  button.setAttribute('aria-pressed', String(paused));
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.classList.toggle('paused', paused);
+  icon.className = paused ? 'fa-solid fa-play' : 'fa-solid fa-pause';
+}
+
+window.toggleCarousel = function() {
+  carouselUserChoice = true;
+  setCarouselPaused(!carouselPaused);
 };
 
 // Inicializa a aplicação
 document.addEventListener('DOMContentLoaded', () => {
   startClock();
+  initTickerMotion();
+  const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+  setCarouselPaused(motionPreference.matches);
+  motionPreference.addEventListener('change', event => {
+    if (!carouselUserChoice) setCarouselPaused(event.matches);
+  });
+  initEventControls();
+  document.addEventListener('click', event => {
+    const button = event.target.closest('.details-btn');
+    if (!button) return;
+    const card = button.closest('.analyst-card');
+    const key = card.dataset.voiceKey;
+    const expanded = !expandedAnalysts.has(key);
+    if (expanded) expandedAnalysts.add(key);
+    else expandedAnalysts.delete(key);
+    setVoiceMetricsExpanded(card, expanded);
+  });
   loadColumnOrder(); // Restaura a ordem das colunas salva pelo usuário
   initDragAndDrop(); // Ativa o suporte a arrastar e soltar (Drag and Drop)
+  initVoiceView();
+  initPrixPanels();
+  initInstallationList();
+  const prixSettings = document.getElementById('prix-settings');
+  for (const option of prixSettings.querySelectorAll('input[name="prix-order"]')) {
+    option.checked = option.value === chatOrder;
+  }
+  prixSettings.addEventListener('change', event => {
+    if (!event.target.matches('input[name="prix-order"]')) return;
+    chatOrder = InfoBoardChatSlots.normalizeOrder(event.target.value);
+    chatCarouselIndex = 0;
+    saveChatPreference(CHAT_ORDER_STORAGE, { mode: chatOrder });
+    if (lastChatData) renderPrixChat(lastChatData);
+  });
+  initPrixReorder(prixSettings);
+  const prixDialog = document.getElementById('prix-details');
+  prixDialog.addEventListener('close', () => {
+    if (prixDialog.open) return;
+    const trigger = Array.from(document.querySelectorAll('.chat-header-name'))
+      .find(button => button.dataset.analyst === openChatAnalyst);
+    openChatAnalyst = null;
+    (trigger || document.querySelector('.prix-open-link')).focus();
+  });
   fetchData();
   
   // Ciclo principal de atualização
@@ -193,31 +589,50 @@ document.addEventListener('DOMContentLoaded', () => {
     fetchData();
   });
 
-  // Roda a transição de analistas do PrixChat (carrossel) a cada 8 segundos
+  const board = document.getElementById('chat-kanban-board');
+  board.addEventListener('pointerdown', event => {
+    if (event.button === 0 && event.target.closest('[data-chat-card]')) chatPointerDown = true;
+  });
+  const releaseChatPointer = () => { chatPointerDown = false; };
+  window.addEventListener('pointerup', releaseChatPointer, true);
+  window.addEventListener('pointercancel', releaseChatPointer, true);
+  window.addEventListener('blur', releaseChatPointer);
+  new ResizeObserver(() => {
+    if (lastChatData) renderPrixChat(lastChatData);
+  }).observe(board);
+
   setInterval(() => {
-    if (chatDragInProgress) return;
-    const chatData = lastChatData || { pending: [], agents: [] };
-    const pendingCount = chatData.pending ? chatData.pending.length : 0;
-    const showPending = pendingCount > 0 || pinPendingAlways;
-
-    const busyAgents = chatData.agents ? chatData.agents.filter(a => a.tickets && a.tickets.length > 0) : [];
-    const layout = InfoBoardChatSlots.getVisibleLayout(chatSlotGroups, busyAgents, showPending);
-
-    let maxPages = 1;
-    if (layout.freeSlots.length > 0 && layout.rotatingAgents.length > 0) {
-      maxPages = Math.ceil(layout.rotatingAgents.length / layout.freeSlots.length) || 1;
-    }
-
-    if (!carouselPaused) {
-      if (maxPages > 1) {
-        chatCarouselIndex = (chatCarouselIndex + 1) % maxPages;
-      } else {
-        chatCarouselIndex = 0;
-      }
-    }
-    renderPrixChat(lastChatData); // Transita usando sempre os dados reais obtidos
+    if (chatCarouselPages <= 1 || chatDraggedCard || chatPointerDown || carouselPaused ||
+        openChatAnalyst !== null || prixSettings.matches(':popover-open') || board.querySelector(':focus-visible')) return;
+    chatCarouselIndex = (chatCarouselIndex + 1) % chatCarouselPages;
+    renderPrixChat(lastChatData);
   }, 8000);
 });
+
+function initTickerMotion() {
+  const ticker = document.getElementById('ticker-bar');
+  const toggle = document.getElementById('ticker-motion-btn');
+  const viewport = document.getElementById('ticker-viewport');
+  const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let userChoice = false;
+
+  function setMoving(moving) {
+    ticker.dataset.scrollMode = moving ? 'moving' : 'manual';
+    viewport.tabIndex = moving ? -1 : 0;
+    viewport.scrollLeft = 0;
+    toggle.textContent = moving ? 'Pausar' : 'Animar';
+    toggle.setAttribute('aria-label', moving ? 'Pausar escala' : 'Animar escala');
+  }
+
+  toggle.addEventListener('click', () => {
+    userChoice = true;
+    setMoving(ticker.dataset.scrollMode !== 'moving');
+  });
+  preference.addEventListener('change', event => {
+    if (!userChoice) setMoving(!event.matches);
+  });
+  setMoving(!preference.matches);
+}
 
 // Relógio digital em tempo real no cabeçalho e no letreiro fixo
 function startClock() {
@@ -242,13 +657,27 @@ function startClock() {
   setInterval(updateTime, 1000);
 }
 
+function setVoiceQueueStale(stale) {
+  const status = document.getElementById('suporte-queue-status');
+  const label = stale ? 'Fila e espera desatualizadas' : '';
+  if (status.textContent !== label) status.textContent = label;
+}
+
 // Busca os dados do servidor local (sempre forçando requisição nova sem cache)
 async function fetchData() {
+  if (dataRequestPending) return;
+  dataRequestPending = true;
   try {
-    const response = await fetch(`/api/data?t=${Date.now()}`, { cache: 'no-store' });
+    const response = await fetch(`/api/data?t=${Date.now()}`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(10_000)
+    });
     if (response.status === 401) {
       // Ao perder acesso à rede interna, limpe os dados exibidos.
       lastChatData = null;
+      renderInstallations({ status: 'restricted' });
+      finishChatDrag();
+      chatPointerDown = false;
       const emptyDept = () => ({ queue: 0, wait_time_sec: 0, agents: [], calls: [], agents_online: 0 });
       updateUI({
         status: { npx: { authenticated: false }, pbx: { authenticated: false }, prix: { authenticated: false } },
@@ -259,6 +688,7 @@ async function fetchData() {
         },
         prixchat: { pending: [], agents: [] }, horarios: null, hospedagens: null
       });
+      setVoiceQueueStale(false);
       setConnectionStatus('npx', 'offline', 'ACESSO RESTRITO');
       const banner = document.getElementById('npx-alert-banner');
       const bannerText = document.getElementById('npx-alert-message');
@@ -269,18 +699,31 @@ async function fetchData() {
     if (!response.ok) throw new Error('Erro na resposta do integrador');
     
     const data = await response.json();
+    renderInstallations(data.installations);
     lastChatData = data.prixchat; // Persiste os dados reais de chat na variável global
     updateUI(data);
+    setVoiceQueueStale(false);
   } catch (error) {
+    setVoiceQueueStale(true);
     console.error('[Wallboard TV] Falha ao obter dados:', error);
+    renderInstallations({
+      ...lastInstallationSnapshot,
+      status: Array.isArray(lastInstallationSnapshot?.queue) ? 'stale' : 'unavailable'
+    });
     setConnectionStatus('npx', 'offline', 'NPX Off');
     setConnectionStatus('pbx', 'offline', 'PBX Off');
     setConnectionStatus('prix', 'offline', 'PRIX Off');
+  } finally {
+    dataRequestPending = false;
   }
 }
 
 // Atualiza o Status de Conexão no Cabeçalho e no Rodapé (Visíveis no F11)
 function setConnectionStatus(service, type, label) {
+  if (service === 'prix') {
+    const overview = document.getElementById('prix-overview');
+    if (overview) overview.dataset.dataAvailable = String(type === 'connected' || label === 'PRIX DEMO');
+  }
   // Badges do Header
   const indicator = document.getElementById(`connection-status-${service}`);
   const statusText = document.getElementById(`status-text-${service}`);
@@ -436,279 +879,171 @@ function loadColumnOrder() {
   }
 }
 
-// --- DADOS SIMULADOS DE SUPORTE DO PRIXCHAT (WHATSAPP) ---
-const mockPrixChatData = {
-  pending: [
-    { client: 'Eva taynara', msg: '"Wendel Almeida" poderia me d...', time: '13:01', sector: 'suporte', timeSec: 780 },
-    { client: 'Marcelo ISA HOME', msg: '46256596002156...', time: '12:55', sector: 'comercial', timeSec: 1140 }
-  ],
-  agents: [
-    {
-      name: 'Alisson Neves',
-      tickets: [
-        { client: 'Jefferson Inspetor', msg: '"Alisson Neves": Boa tarde...', time: '12:00', sector: 'suporte', timeSec: 4400 }
-      ]
-    },
-    {
-      name: 'Anndro Nantua',
-      tickets: [
-        { client: 'AG MOVEIS', msg: 'O pessoal da contabilidade...', time: '12:21', sector: 'suporte', timeSec: 3100 },
-        { client: 'Rochelle PISCI.', msg: 'Pronto', time: '04/08', sector: 'suporte', timeSec: 86400 }
-      ]
-    },
-    {
-      name: 'Bruno Carvalho',
-      tickets: [
-        { client: 'HELOISA CIDAGRO', msg: 'Bruno precisava saber...', time: '13:00', sector: 'suporte', timeSec: 800 }
-      ]
-    },
-    {
-      name: 'Carol Queiroz',
-      tickets: [
-        { client: 'Gessica Maria', msg: 'Cuidar...', time: '12:07', sector: 'sped', timeSec: 3900 },
-        { client: 'Escritório Pão', msg: 'Certo', time: '05/08', sector: 'suporte', timeSec: 86400 }
-      ]
-    },
-    {
-      name: 'Darkison Bandeira',
-      tickets: [
-        { client: 'Luanne', msg: 'Bom dia', time: '08:47', sector: 'suporte', timeSec: 16000 },
-        { client: 'Vilcar Financeiro', msg: 'Bom dia', time: '05/08', sector: 'financeiro', timeSec: 86400 },
-        { client: 'Isaque Rock.', msg: 'Fico no teu aguardo...', time: '04/08', sector: 'suporte', timeSec: 86400 },
-        { client: 'Francisco 👦', msg: 'documento', time: '04/08', sector: 'suporte', timeSec: 86400 }
-      ]
-    },
-    {
-      name: 'Edson Cavalcante',
-      tickets: [
-        { client: 'Djayna', msg: 'ok', time: '10:48', sector: 'suporte', timeSec: 8800 }
-      ]
-    },
-    {
-      name: 'Igor Silva',
-      tickets: [
-        { client: 'Estefane - Rihomo', msg: 'Boa tarde, a Car...', time: '12:48', sector: 'suporte', timeSec: 1500 },
-        { client: 'Rita Fernandes', msg: 'Tranquilo, estou...', time: '12:48', sector: 'suporte', timeSec: 1500 }
-      ]
-    }
-  ]
-};
+function renderChatTicket(ticket, slaLimit, pending = false) {
+  const slaAlert = ticket.timeSec > slaLimit;
+  const sector = safeChatSector(ticket.sector);
+  return `
+    <li class="chat-kanban-card${slaAlert ? ' alert-card-sla' : ''}">
+      <span class="chat-kanban-client">${escapePanelHtml(ticket.client)}</span>
+      <span class="chat-kanban-snippet">${escapePanelHtml(ticket.msg)}</span>
+      <div class="chat-kanban-meta">
+        ${pending && Number.isFinite(ticket.timeSec) && ticket.lastInteractionAt
+          ? `<span class="chat-kanban-time chat-tv-wait${slaAlert ? ' alert' : ''}">${formatTime(ticket.timeSec)}</span>`
+          : ''}
+        <time class="chat-kanban-time chat-ticket-time${slaAlert ? ' alert' : ''}"${ticket.lastInteractionAt ? ` datetime="${escapePanelHtml(ticket.lastInteractionAt)}"` : ''}>${escapePanelHtml(ticket.time || 'Sem horário')}</time>
+        <span class="chat-kanban-sector ${sector}">${sector.toUpperCase()}</span>
+      </div>
+    </li>`;
+}
 
-// Renderiza o painel do PrixChat na metade direita da tela
+function getChatAnalystKey(agent) {
+  return String(agent.id ?? agent.name);
+}
+
+function getChatTicketDate(ticket, now) {
+  const timestamp = Date.parse(ticket.lastInteractionAt);
+  if (Number.isFinite(timestamp)) return timestamp;
+  return ticket.timeSec > 0 ? now - ticket.timeSec * 1000 : -Infinity;
+}
+
+function renderPrixDetails(agents) {
+  if (openChatAnalyst === null) return;
+  const agent = agents.find(item => getChatAnalystKey(item) === openChatAnalyst);
+  const now = Date.now();
+  const tickets = [...(agent?.tickets || [])].sort((a, b) =>
+    getChatTicketDate(b, now) - getChatTicketDate(a, now));
+  const summary = document.getElementById('prix-details-summary');
+  summary.textContent = tickets.length
+    ? `${tickets.length} ${tickets.length === 1 ? 'atendimento' : 'atendimentos'} · mais recentes primeiro`
+    : 'Nenhum atendimento ativo.';
+  const list = document.getElementById('prix-details-list');
+  const markup = tickets.map(ticket => renderChatTicket(ticket, 1800)).join('');
+  if (renderedChatDetails !== markup) {
+    list.innerHTML = markup;
+    renderedChatDetails = markup;
+  }
+}
+
+function createChatAnalystColumn(agent, isPinned, maxActiveCount) {
+  const col = document.createElement('div');
+  col.className = 'chat-column chat-analyst' + (agent.online === false ? ' offline' : '') +
+    (isPinned ? ' pinned-active' : '');
+  col.dataset.chatCard = agent.name;
+  if (chatOrder === 'livre') {
+    col.draggable = true;
+    col.addEventListener('dragstart', handleChatDragStart);
+    col.addEventListener('dragend', finishChatDrag);
+  }
+
+  const pinTitle = isPinned ? 'Desafixar analista' : 'Fixar analista nesta coluna';
+  const key = getChatAnalystKey(agent);
+  const count = agent.tickets.length;
+  const countLabel = count === 1 ? 'atendimento' : 'atendimentos';
+  col.innerHTML = `
+    <div class="chat-column-header">
+      ${chatOrder === 'livre' ? `<button type="button" class="chat-pin-btn" title="${pinTitle}" aria-label="${pinTitle}" aria-pressed="${isPinned}">
+        <i aria-hidden="true" class="fa-solid fa-thumbtack${isPinned ? ' pinned-active' : ''}"></i>
+      </button>` : ''}
+      <button type="button" class="chat-header-name" data-analyst="${escapePanelHtml(key)}" aria-haspopup="dialog">
+        <span class="chat-analyst-name" title="${escapePanelHtml(agent.name)}">${escapePanelHtml(agent.name)}</span>
+        <span class="prix-pill-count">${count}<span class="visually-hidden"> ${countLabel}</span></span>
+        <i class="fa-solid fa-chevron-right prix-details-chevron" aria-hidden="true"></i>
+      </button>
+    </div>
+    <progress class="prix-volume" value="${count}" max="${maxActiveCount}" aria-hidden="true"></progress>
+  `;
+  col.querySelector('.chat-pin-btn')?.addEventListener('click', e => togglePinAgent(agent.name, e));
+  col.querySelector('.chat-header-name').addEventListener('click', () => {
+    openChatAnalyst = key;
+    document.getElementById('prix-details-title').textContent = agent.name;
+    renderPrixDetails(lastChatData?.agents || []);
+    document.getElementById('prix-details').showModal();
+  });
+  return col;
+}
+
 function renderPrixChat(realData) {
   const container = document.getElementById('chat-kanban-board');
-  if (!container) return;
-  if (chatDragInProgress) return;
-  
-  // Não exibir atendimentos de demonstração quando o PrixChat estiver sem dados.
-  const chatData = realData || { pending: [], agents: [] };
-  
-  const pendingCount = chatData.pending ? chatData.pending.length : 0;
-  let activeCount = 0;
-  
-  if (chatData.agents) {
-    chatData.agents.forEach(a => {
-      activeCount += a.tickets ? a.tickets.length : 0;
-    });
+  const { pending = [], agents = [] } = realData || {};
+  renderPrixDetails(agents);
+  if (chatDraggedCard || chatPointerDown) return;
+
+  const busyAgents = agents.filter(agent => agent.tickets?.length)
+    .sort((a, b) => b.tickets.length - a.tickets.length);
+  const activeCount = busyAgents.reduce((count, agent) => count + agent.tickets.length, 0);
+  const maxActiveCount = busyAgents[0]?.tickets.length ?? 1;
+  document.getElementById('chat-summary-count').textContent = `${activeCount} ativos`;
+  const pendingBadge = document.getElementById('chat-summary-pending');
+  pendingBadge.textContent = `${pending.length} aguardando`;
+  pendingBadge.classList.toggle('has-pending', pending.length > 0);
+
+  const board = document.createElement('div');
+  if (!chatSlotGroups && (pending.length || busyAgents.length)) {
+    chatSlotGroups = InfoBoardChatSlots.migrateGroups(readChatPreference('chat_slot_groups', {}), pending.length > 0);
+    saveChatPreference(CHAT_LAYOUT_STORAGE, chatSlotGroups);
   }
-  
-  // Contagem de ativos no cabeçalho; pendentes já aparece na coluna própria.
-  document.getElementById('chat-summary-count').textContent = `${activeCount} Ativos`;
-  container.innerHTML = '';
-  
-  const showPending = pendingCount > 0 || pinPendingAlways;
-  const analystSlotsCount = showPending ? 2 : 3;
 
-  // 1. Coluna de Pendentes (Só aparece se houver atendimento na fila ou se estiver fixada)
-  if (showPending) {
-    const pendingCol = document.createElement('div');
-    pendingCol.className = 'chat-column';
-    
-    const isPendingPinned = pinPendingAlways;
-    const pendingPinIconClass = isPendingPinned ? 'fa-solid fa-thumbtack pinned-active' : 'fa-solid fa-thumbtack';
-    const pendingPinTitle = isPendingPinned ? 'Ocultar quando estiver vazio' : 'Manter sempre visível (Fixar)';
-
-    pendingCol.innerHTML = `
-      <div class="chat-column-header pending">
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <button class="chat-pin-btn" onclick="togglePinPending()" title="${pendingPinTitle}">
-            <i class="${pendingPinIconClass}"></i>
-          </button>
-          <span>Pendentes</span>
-        </div>
-        <span class="online-badge" style="background:#ffffff; color:#dc2626;">${pendingCount}</span>
-      </div>
-      <div class="chat-cards-container" id="chat-pending-cards"></div>
+  let pendingCard = null;
+  if (pending.length) {
+    const column = document.createElement('section');
+    column.className = 'chat-column chat-pending';
+    column.innerHTML = `
+      <h3 class="chat-column-header pending">Pendentes <span class="prix-pill-count">${pending.length}</span></h3>
+      <ul class="chat-cards-container">${pending.map(ticket => renderChatTicket(ticket, 300, true)).join('')}</ul>
     `;
-    container.appendChild(pendingCol);
-    
-    const pendingCardsContainer = pendingCol.querySelector('#chat-pending-cards');
-      if (chatData.pending) {
-        chatData.pending.forEach(t => {
-          const card = document.createElement('div');
-          const isSlaAlert = t.timeSec > 300; // 5 minutos na fila de espera
-          const sector = safeChatSector(t.sector);
-          card.className = 'chat-kanban-card' + (isSlaAlert ? ' alert-card-sla' : '');
-          card.innerHTML = `
-          <span class="chat-kanban-client">${escapePanelHtml(t.client)}</span>
-          <span class="chat-kanban-snippet">${escapePanelHtml(t.msg)}</span>
-          <div class="chat-kanban-meta">
-            <span class="chat-kanban-time ${isSlaAlert ? 'alert' : ''}">${escapePanelHtml(t.time)}</span>
-            <span class="chat-kanban-sector ${sector}">${sector.toUpperCase()}</span>
-          </div>
-        `;
-        pendingCardsContainer.appendChild(card);
-      });
-    }
-  }
-  
-  // 2. Colunas de Agentes com suporte a Drag & Drop, Fixação em Slots e Carrossel rotativo
-  const busyAgents = chatData.agents ? [...chatData.agents]
-    .filter(a => a.tickets && a.tickets.length > 0)
-    .sort((a, b) => b.tickets.length - a.tickets.length) : [];
-
-  // Criação do elemento de coluna do analista (compatível com modo compacto ou completo)
-  function createAnalystColumnElement(agent, isCompact, isPinned, slotIndex, isGrouped) {
-    const col = document.createElement('div');
-    col.className = 'chat-column' + (agent.online === false ? ' offline' : '') + (isPinned ? ' pinned-active' : '');
-    col.draggable = true;
-    col.addEventListener('dragstart', e => handleChatDragStart(e, agent.name));
-    col.addEventListener('dragend', handleChatDragEnd);
-    col.addEventListener('dragover', handleChatDragOver);
-    col.addEventListener('dragleave', handleChatDragLeave);
-    col.addEventListener('drop', e => handleChatDrop(e, slotIndex, agent.name));
-
-    const pinIconClass = isPinned ? 'fa-solid fa-thumbtack pinned-active' : 'fa-solid fa-thumbtack';
-    const pinTitle = isPinned ? 'Desafixar coluna (voltar ao carrossel)' : 'Fixar nesta coluna';
-    const modeTitle = isCompact ? 'Mudar para cartões completos' : 'Agrupar em lista compacta';
-    const modeIcon = isCompact ? 'fa-table-cells-large' : 'fa-list-ul';
-
-    col.innerHTML = `
-      <div class="chat-column-header">
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <button class="chat-pin-btn" title="${pinTitle}">
-            <i class="${pinIconClass}"></i>
-          </button>
-          <button class="chat-view-mode-btn ${isCompact ? 'active' : ''}" title="${modeTitle}">
-            <i class="fa-solid ${modeIcon}"></i>
-          </button>
-          <span class="chat-header-name" title="Clique e arraste para agrupar em outra coluna">${escapePanelHtml(agent.name)}</span>
-        </div>
-        <span class="online-badge" style="background:rgba(255,255,255,0.25); color:white;">${agent.tickets ? agent.tickets.length : 0}</span>
-      </div>
-      <div class="chat-cards-container ${isGrouped ? 'pinned-cards-container' : ''}"></div>
-    `;
-    col.querySelector('.chat-pin-btn').addEventListener('click', e => togglePinAgent(agent.name, e));
-    col.querySelector('.chat-view-mode-btn').addEventListener('click', e => toggleAnalystViewMode(agent.name, e));
-
-    const cardsContainer = col.querySelector('.chat-cards-container');
-    const tickets = agent.tickets || [];
-
-    // Ordena tickets por tempo (maior tempo / maior urgência primeiro)
-    const sortedTickets = [...tickets].sort((a, b) => {
-      if (b.timeSec !== undefined && a.timeSec !== undefined) {
-        return b.timeSec - a.timeSec;
-      }
-      return (a.time || '').localeCompare(b.time || '');
-    });
-
-    sortedTickets.forEach(t => {
-      const isSlaAlert = t.timeSec > 1800; // 30 minutos em atendimento sem interação
-      const sector = safeChatSector(t.sector);
-      const card = document.createElement('div');
-
-      if (isCompact) {
-        card.className = 'chat-compact-card' + (isSlaAlert ? ' alert-card-sla' : '');
-        card.title = `${t.client} | ${t.msg || 'Sem mensagens recentes'}`;
-        card.innerHTML = `
-          <span class="chat-compact-client" title="${escapePanelHtml(t.client)}">${escapePanelHtml(t.client)}</span>
-          <span class="chat-compact-time ${isSlaAlert ? 'alert' : ''}">${escapePanelHtml(t.time)}</span>
-          <span class="chat-compact-sector ${sector}">${sector.toUpperCase()}</span>
-        `;
-      } else {
-        card.className = 'chat-kanban-card' + (isSlaAlert ? ' alert-card-sla' : '');
-        card.innerHTML = `
-          <span class="chat-kanban-client">${escapePanelHtml(t.client)}</span>
-          <span class="chat-kanban-snippet">${escapePanelHtml(t.msg)}</span>
-          <div class="chat-kanban-meta">
-            <span class="chat-kanban-time ${isSlaAlert ? 'alert' : ''}">${escapePanelHtml(t.time)}</span>
-            <span class="chat-kanban-sector ${sector}">${sector.toUpperCase()}</span>
-          </div>
-        `;
-      }
-      cardsContainer.appendChild(card);
-    });
-
-    return col;
+    column.dataset.chatCard = PENDING_CARD;
+    const header = column.querySelector('h3');
+    header.draggable = true;
+    header.addEventListener('dragstart', handleChatDragStart);
+    header.addEventListener('dragend', finishChatDrag);
+    pendingCard = column;
   }
 
-  const chatLayout = InfoBoardChatSlots.getVisibleLayout(chatSlotGroups, busyAgents, showPending);
-  const availableRotatingAgents = chatLayout.rotatingAgents;
-  const freeSlots = chatLayout.freeSlots;
+  const layoutGroups = chatOrder === 'livre' ? chatSlotGroups : Object.values(chatSlotGroups || {}).map(
+    members => members.filter(name => name === PENDING_CARD)
+  );
+  const { slots, rotatingAgents, pendingSlot } = InfoBoardChatSlots.getVisibleLayout(layoutGroups, busyAgents, pending.length > 0);
+  const styles = getComputedStyle(container);
+  const rowHeight = parseFloat(styles.getPropertyValue('--prix-pill-height'));
+  const gap = parseFloat(styles.getPropertyValue('--prix-pill-gap'));
+  const stacked = window.matchMedia('(max-width: 768px)').matches;
+  const rows = stacked ? busyAgents.length :
+    Math.max(1, Math.floor((container.clientHeight + gap) / (rowHeight + gap)));
 
-  // Distribuição do carrossel rotativo para os slots livres
-  let rotatingAgentsDistribution = {};
-  if (freeSlots.length > 0 && availableRotatingAgents.length > 0) {
-    const totalRemaining = availableRotatingAgents.length;
-    const maxPages = Math.ceil(totalRemaining / freeSlots.length) || 1;
-    if (chatCarouselIndex >= maxPages) {
-      chatCarouselIndex = 0;
-    }
-    const startIdx = (chatCarouselIndex * freeSlots.length) % totalRemaining;
-    freeSlots.forEach((slotIdx, i) => {
-      const agentCandidate = availableRotatingAgents[(startIdx + i) % totalRemaining];
-      if (agentCandidate) {
-        rotatingAgentsDistribution[slotIdx] = agentCandidate;
-      }
-    });
-  }
+  const rotatingBySlot = InfoBoardChatSlots.distributeAgents(slots, rotatingAgents, pendingSlot, chatOrder, freeChatPlacements, stacked);
+  const capacity = slots.map(members => Math.max(1, rows - members.length));
+  chatCarouselPages = Math.max(1, ...rotatingBySlot.map((bucket, index) => Math.ceil(bucket.length / capacity[index])));
+  if (chatCarouselIndex >= chatCarouselPages) chatCarouselIndex = 0;
+  document.getElementById('carousel-toggle-btn').hidden = chatCarouselPages <= 1;
+  const agentsByName = new Map(busyAgents.map(agent => [agent.name, agent]));
 
-  // Renderiza os slots do grid (Esquerda, Centro, Direita)
-  for (let slotIdx = 0; slotIdx < analystSlotsCount; slotIdx++) {
-    const slotZone = document.createElement('div');
-    slotZone.className = 'chat-slot-zone';
-    slotZone.setAttribute('data-slot-index', slotIdx);
-    slotZone.addEventListener('dragover', handleChatDragOver);
-    slotZone.addEventListener('dragleave', handleChatDragLeave);
-    slotZone.addEventListener('drop', e => handleChatDrop(e, slotIdx));
+  slots.forEach((members, slotIndex) => {
+    const zone = document.createElement('div');
+    zone.className = 'chat-slot-zone';
+    zone.dataset.slotIndex = slotIndex;
+    zone.addEventListener('dragover', handleChatDragOver);
+    zone.addEventListener('dragleave', handleChatDragLeave);
+    zone.addEventListener('drop', handleChatDrop);
 
-    const activeInSlot = chatLayout.slots[slotIdx];
+    members.forEach(name => zone.append(name === PENDING_CARD ? pendingCard : createChatAnalystColumn(agentsByName.get(name), true, maxActiveCount)));
+    const start = chatCarouselIndex * capacity[slotIndex];
+    rotatingBySlot[slotIndex].slice(start, start + capacity[slotIndex])
+      .forEach(agent => zone.append(createChatAnalystColumn(agent, false, maxActiveCount)));
+    board.append(zone);
+  });
 
-    if (activeInSlot.length > 1) {
-      // Mais de 1 analista agrupado neste slot: renderiza wrapper vertical
-      const wrapper = document.createElement('div');
-      wrapper.className = 'chat-column-vertical-wrapper';
-
-      activeInSlot.forEach(name => {
-        const agent = busyAgents.find(a => a.name === name);
-        if (agent) {
-          // No agrupamento, padrão é modo compacto, exceto se o usuário configurou para full
-          const isCompact = chatAnalystViewModes[agent.name] !== 'full';
-          const col = createAnalystColumnElement(agent, isCompact, true, slotIdx, true);
-          wrapper.appendChild(col);
-        }
-      });
-      slotZone.appendChild(wrapper);
-    } else if (activeInSlot.length === 1) {
-      // 1 analista fixado neste slot
-      const agent = busyAgents.find(a => a.name === activeInSlot[0]);
-      if (agent) {
-        const isCompact = chatAnalystViewModes[agent.name] === 'compact';
-        const col = createAnalystColumnElement(agent, isCompact, true, slotIdx, false);
-        slotZone.appendChild(col);
-      }
-    } else {
-      // Slot livre: exibe o analista do carrossel rotativo
-      const agent = rotatingAgentsDistribution[slotIdx];
-      if (agent) {
-        const isCompact = chatAnalystViewModes[agent.name] === 'compact';
-        const col = createAnalystColumnElement(agent, isCompact, false, slotIdx, false);
-        col.classList.add('accent-animated');
-        slotZone.appendChild(col);
-      }
-    }
-
-    container.appendChild(slotZone);
+  const active = document.activeElement;
+  const analystKey = container.contains(active) && active.dataset.analyst;
+  const children = [...board.children];
+  children.forEach((child, index) => {
+    const current = container.children[index];
+    if (!current) container.append(child);
+    else if (!current.isEqualNode(child)) current.replaceWith(child);
+  });
+  while (container.children.length > children.length) container.lastElementChild.remove();
+  if (analystKey && !container.contains(active)) {
+    const replacement = container.querySelector(`[data-analyst="${CSS.escape(analystKey)}"]`);
+    (replacement || container).focus();
   }
 }
 
@@ -859,6 +1194,36 @@ function getErrorStateClass(errText) {
   return 'offline'; // Vermelho Queda Total (#ef4444) - HTTP 502/Servidor Fora
 }
 
+function setVoiceMetricsExpanded(card, expanded) {
+  card.classList.toggle('active', expanded);
+  card.querySelector('.details-btn').setAttribute('aria-expanded', String(expanded));
+  card.querySelector('.analyst-metrics-drawer').hidden = !expanded;
+}
+
+function patchVoiceCard(current, update) {
+  if (current.className !== update.className) current.className = update.className;
+  if (current.title !== update.title) current.title = update.title;
+  if (current.dataset.agentRamal !== update.dataset.agentRamal) {
+    current.dataset.agentRamal = update.dataset.agentRamal;
+  }
+
+  for (const selector of ['.penalty-tag', '.analyst-name', '.analyst-ramal-center', '.voice-compact-status', '.metrics-grid']) {
+    const element = current.querySelector(selector);
+    const replacement = update.querySelector(selector);
+    if (!element.isEqualNode(replacement)) element.replaceWith(replacement);
+  }
+
+  const button = current.querySelector('.details-btn');
+  const label = update.querySelector('.details-btn').getAttribute('aria-label');
+  if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+
+  const badge = current.querySelector('.analyst-row-main > .status-text-badge');
+  const replacementBadge = update.querySelector('.analyst-row-main > .status-text-badge');
+  if (badge && !replacementBadge) badge.remove();
+  else if (badge && !badge.isEqualNode(replacementBadge)) badge.replaceWith(replacementBadge);
+  else if (!badge && replacementBadge) current.querySelector('.analyst-ramal-center').before(replacementBadge);
+}
+
 function updateUI(data) {
   if (typeof checkEventOverlay === 'function') checkEventOverlay(data);
   // 1. Atualiza Status de Conexão no topo e no rodapé (F11)
@@ -981,6 +1346,11 @@ function updateUI(data) {
     'InfoBrasil_Ponto': { prefix: 'ponto' }
   };
 
+  const { getAgentConnectionState, getAgentPriority, getAgentDisplayedCall } = window.InfoBoardAgentState;
+  const internalPeers = npxMonitorAvailable
+    ? window.InfoBoardAgentState.getNpxInternalPeers(Object.values(data.departments).flatMap(dept => dept.agents || []))
+    : new Map();
+
   // 3. Atualiza os dados de cada setor
   Object.entries(deptMapping).forEach(([key, domInfo]) => {
     const deptData = data.departments[key];
@@ -989,6 +1359,7 @@ function updateUI(data) {
     if (deptData.queue == null) allQueueCountsKnown = false;
     else currentTotalQueue += Number(deptData.queue) || 0;
     const prefix = domInfo.prefix;
+    const agents = (deptData.agents || []).map(agent => ({ ...agent, npxQueue: key }));
 
     // Fila e Tempo de Espera
     const queueEl = document.getElementById(`${prefix}-queue`);
@@ -1001,22 +1372,29 @@ function updateUI(data) {
 
     // Alerta de SLA na barra de fila (se o elemento existir, como no Suporte)
     if (queueBar) {
-      queueBar.className = 'queue-kpi-bar';
-      if (deptData.queue >= CONFIG.limits.queue.critical) {
-        queueBar.classList.add('queue-alert-critical');
-      } else if (deptData.queue >= CONFIG.limits.queue.warning) {
-        queueBar.classList.add('queue-alert-warning');
-      }
+      const queueCount = Number(deptData.queue);
+      const critical = queueCount >= CONFIG.limits.queue.critical;
+      queueBar.classList.toggle('queue-has-waiting', queueCount > 0);
+      queueBar.classList.toggle('queue-alert-warning', !critical && queueCount >= CONFIG.limits.queue.warning);
+      queueBar.classList.toggle('queue-alert-critical', critical);
     }
 
     // Badge com contagem de agentes online do setor
     const onlineBadge = document.getElementById(`${prefix}-online-badge`);
-    if (onlineBadge) {
-      if (onlineBadge.classList.contains('sub-online')) {
-        onlineBadge.textContent = `${deptData.agents_online || 0} ON`;
-      } else {
-        onlineBadge.textContent = `${deptData.agents_online || 0} Online`;
+    if (prefix === 'suporte' && onlineBadge) {
+      const counts = { npx: 0, pbx: 0 };
+      for (const agent of agents) {
+        const { connectionSource } = getAgentConnectionState(agent);
+        if (connectionSource) counts[connectionSource]++;
       }
+      const monitorAvailable = { npx: npxMonitorAvailable, pbx: pbxMonitorAvailable };
+      for (const source of ['npx', 'pbx']) {
+        const count = document.getElementById(`suporte-online-${source}`);
+        const value = monitorAvailable[source] ? String(counts[source]) : '—';
+        if (count && count.textContent !== value) count.textContent = value;
+      }
+    } else if (onlineBadge) {
+      onlineBadge.textContent = `${deptData.agents_online || 0} ON`;
     }
 
     // --- SEÇÃO DE CHAMADAS EM FILA ---
@@ -1043,20 +1421,15 @@ function updateUI(data) {
       }
     }
 
-    // A ordenação e as cores dos cards devem usar as mesmas regras de estado.
-    // PBX registrado tem precedência sobre qualquer presença na fila NPX.
-    const { getAgentConnectionState, getAgentPriority, getAgentDisplayedCall } = window.InfoBoardAgentState;
-
     // --- SEÇÃO DE ANALISTAS ---
     const analystsList = document.getElementById(`${prefix}-analysts-list`);
     if (analystsList) {
-      analystsList.innerHTML = '';
-      // Mesma fila canônica para ordenação, status operacional e card em todos
-      // os cinco setores. A observação de NPX de outra fila permanece inválida.
-      const agents = (deptData.agents || []).map(agent => ({ ...agent, npxQueue: key }));
-
+      const previousCards = new Map(Array.from(analystsList.children, card => [card.dataset.voiceKey, card]));
+      const focused = document.activeElement;
       if (agents.length === 0) {
-        analystsList.innerHTML = `<div class="no-analysts">Sem analistas logados</div>`;
+        if (!analystsList.querySelector('.no-analysts')) {
+          analystsList.innerHTML = '<div class="no-analysts">Sem analistas logados</div>';
+        }
       } else {
         // Hierarquia Rígida de Blocos:
         // 1. Ocupado PBX (Vermelho Claro)
@@ -1081,9 +1454,14 @@ function updateUI(data) {
           return nameA.localeCompare(nameB, 'pt-BR');
         });
 
-        agents.forEach(agent => {
+        agents.forEach((agent, index) => {
+          const agentKey = `${prefix}:${agent.code || agent.name}`;
+          const drawerId = 'metrics-' + encodeURIComponent(agentKey);
+          const previous = previousCards.get(agentKey);
+          previousCards.delete(agentKey);
           const card = document.createElement('div');
           card.className = 'analyst-card';
+          card.dataset.voiceKey = agentKey;
           let statusClass = 'status-offline';
           let badgeHtml = '';
           let statusLabel = 'Offline';
@@ -1098,12 +1476,10 @@ function updateUI(data) {
             isOverLimit = (pauseSeconds >= pauseLimit);
           }
 
-          // O ramal do analista ocupa sempre a última posição, inclusive em pausa e ligação.
-          // pbxNumber é o telefone da chamada PBX, não o ramal do analista.
-          const agentExtension = connection.isPbxRegistered
-            ? (agent.ramal || agent.extension || agent.code || '')
-            : (agent.code || agent.extension || agent.ramal || '');
-          const ramalDisplay = agentExtension ? String(agentExtension).slice(-4) : '';
+          const ramalDisplay = connection.isPbxRegistered
+            ? String(agent.pbxExtension || agent.ramal || '')
+            : String(agent.code || agent.extension || agent.ramal || '').slice(-4);
+          const ramalSource = connection.isPbxRegistered ? ' PBX' : connection.isNpxQueueOnline ? ' NPX' : '';
           if (card.dataset) {
             card.dataset.agentRamal = ramalDisplay;
             card.dataset.agentQueue = key;
@@ -1140,11 +1516,10 @@ function updateUI(data) {
           }
 
           if (isPaused && isCallActive) {
-            // REGRA: Card AZUL de Pausa (status-5) + Badge Interno VERMELHO de Ligação (status-2)
-            statusClass = 'status-5';
+            statusClass = activeCallSource === 'pbx' ? 'status-pbx-busy' : 'status-5';
 
             badgeHtml = `
-              <span class="status-text-badge status-2 ${isLongCall ? 'alert' : ''}" title="Ligação ativa durante a Pausa (${escapePanelHtml(pauseName)}) ${isLongCall ? ' - EXCEDEU 1 HORA!' : ''}">
+              <span class="status-text-badge status-2 ${isLongCall ? 'alert' : ''}" title="Ligação ativa${activeCallSource === 'pbx' ? ' no PBX' : ''} durante a Pausa (${escapePanelHtml(pauseName)}) ${isLongCall ? ' - EXCEDEU 1 HORA!' : ''}">
                 <span class="badge-detail-label">${dirIcon}<span class="badge-detail-text">${escapePanelHtml(realNumber)}</span></span><span class="badge-divider">|</span><span class="badge-time">${escapePanelHtml(formattedCallTime)}</span>
               </span>
             `;
@@ -1169,7 +1544,15 @@ function updateUI(data) {
             badgeHtml = '';
           } else if (connection.isNpxBusy) {
             statusClass = 'status-2';
-            badgeHtml = '<span class="status-text-badge status-2" title="O monitor oficial NPX informa ocupado; sem numero de chamada confirmado">Ocupado na NPX</span>';
+            const internalCall = internalPeers.get(String(agent.code ?? '').trim());
+            const peerName = internalCall?.peer.name;
+            const hint = internalCall
+              ? (internalCall.outbound ? 'Ligação interna para ' : 'Ligação interna de ') + peerName
+              : 'O monitor NPX informa ocupado. A outra ponta da ligação não foi identificada.';
+            const badgeContent = internalCall
+              ? `Interna <span class="internal-call-arrow ${internalCall.outbound ? 'outbound' : 'inbound'}"><span class="visually-hidden">${internalCall.outbound ? '→' : '←'}</span></span> <span class="badge-detail-text">${escapePanelHtml(peerName)}</span>`
+              : 'Ocupado na NPX';
+            badgeHtml = `<span class="status-text-badge status-2" title="${escapePanelHtml(hint)}">${badgeContent}</span>`;
           } else if (connection.isNpxRinging) {
             statusClass = 'status-npx-unverified';
             card.classList.add('status-npx-ringing');
@@ -1204,6 +1587,7 @@ function updateUI(data) {
 
           // Aplica a mesma cor de estado em todos os departamentos.
           card.classList.add(statusClass);
+          card.classList.toggle('paused-with-pbx', statusClass === 'status-5' && connection.isPbxRegistered);
           if (statusClass === 'status-npx-unverified' && !connection.isNpxRinging) {
             card.title = connection.isNpxQueueDisconnected
               ? 'NPX: desconectado. PBX: consulta indisponível; conexão do ramal não confirmada.'
@@ -1211,19 +1595,37 @@ function updateUI(data) {
           }
           if (isOverLimit) card.classList.add('alert-blink');
 
-          const ramalRightHtml = ramalDisplay ? `<span class="analyst-ramal-center" title="Ramal ${escapePanelHtml(ramalDisplay)}">${escapePanelHtml(ramalDisplay)}</span>` : '<span class="analyst-ramal-center"></span>';
+          const platformLabel = ramalSource
+            ? `<span class="analyst-ramal-source${connection.isPbxRegistered ? ' analyst-ramal-source-pbx' : ''}">${ramalSource.trim()}</span> `
+            : '';
+          const ramalRightHtml = ramalDisplay
+            ? `<span class="analyst-ramal-center" title="Ramal${ramalSource} ${escapePanelHtml(ramalDisplay)}">${platformLabel}${escapePanelHtml(ramalDisplay)}</span>`
+            : '<span class="analyst-ramal-center"></span>';
 
-          card.innerHTML = `
+          const compactStatus = ({
+            'status-1': 'Livre',
+            'status-2': isRealNpxCall ? 'Em ligação' : 'Ocupado',
+            'status-5': isRealNpxCall ? 'Em ligação durante pausa' : 'Pausa',
+            'status-pbx-free': 'Livre',
+            'status-pbx-busy': 'Em ligação',
+            'status-npx-unverified': connection.isNpxRinging ? 'Chamando' : 'Estado não confirmado',
+            'status-npx-disconnected': 'Ramal desconectado',
+            'status-offline': 'Offline'
+          })[statusClass];
+          const markup = `
             <div class="analyst-row-main">
               <div class="analyst-name-info">
                 <span class="penalty-tag">${escapePanelHtml(agent.penalty || 1)}</span>
                 <span class="analyst-name" title="${escapePanelHtml(agent.name)}">${escapePanelHtml(agent.name)}</span>
-                <i class="fa-solid fa-circle-info details-btn" title="Ver Métricas"></i>
+                <button type="button" class="details-btn" title="Ver métricas" aria-label="Métricas de ${escapePanelHtml(agent.name)}" aria-controls="${drawerId}" aria-expanded="false">
+                  <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                </button>
               </div>
               ${badgeHtml}
               ${ramalRightHtml}
+              <span class="visually-hidden voice-compact-status">${compactStatus}</span>
             </div>
-            <div class="analyst-metrics-drawer">
+            <div class="analyst-metrics-drawer" id="${drawerId}" hidden>
               <div class="metrics-grid">
                 <div class="metric-item">
                   <span class="metric-lbl"><i class="fa-solid fa-right-to-bracket"></i> Logado</span>
@@ -1245,25 +1647,25 @@ function updateUI(data) {
             </div>
           `;
 
-          // Mantém expandido se o analista foi clicado previamente
-          const agentKey = `${prefix}_${agent.name}`;
-          if (expandedAnalysts.has(agentKey)) {
-            card.classList.add('active');
+          const expanded = expandedAnalysts.has(agentKey);
+          card.classList.toggle('active', expanded);
+          const target = previous || card;
+          if (!previous || voiceCardMarkup.get(previous) !== markup ||
+              previous.className !== card.className || previous.title !== card.title ||
+              previous.dataset.agentRamal !== card.dataset.agentRamal) {
+            card.innerHTML = markup;
+            if (previous) patchVoiceCard(previous, card);
+            setVoiceMetricsExpanded(target, expanded);
+            voiceCardMarkup.set(target, markup);
           }
 
-          // Só o ícone de métricas é interativo; o card é informativo.
-          card.querySelector('.details-btn').addEventListener('click', () => {
-            if (expandedAnalysts.has(agentKey)) {
-              expandedAnalysts.delete(agentKey);
-              card.classList.remove('active');
-            } else {
-              expandedAnalysts.add(agentKey);
-              card.classList.add('active');
-            }
-          });
-
-          analystsList.appendChild(card);
+          const atPosition = analystsList.children[index] || null;
+          if (atPosition !== target) analystsList.insertBefore(target, atPosition);
         });
+        for (const unused of previousCards.values()) unused.remove();
+        if (focused?.isConnected && analystsList.contains(focused) && document.activeElement !== focused) {
+          focused.focus({ preventScroll: true });
+        }
       }
     }
   });
@@ -1355,87 +1757,58 @@ function renderSefazWidget(sefazData) {
 
   const lastUpdateMs = Date.parse(sefazData.lastUpdate);
   const isStale = !Number.isFinite(lastUpdateMs) || Math.abs(Date.now() - lastUpdateMs) > 180000;
+  const presentation = {
+    OK: ['status-ok', 'NORMAL'],
+    WARNING: ['status-warning', 'INSTÁVEL'],
+    CONTINGENCY: ['status-warning', 'INSTÁVEL'],
+    DANGER: ['status-danger', 'INDISPONÍVEL'],
+    OFF: ['status-danger', 'INDISPONÍVEL'],
+    UNKNOWN: ['status-unknown', 'SEM DADOS'],
+    STALE: ['status-unknown status-stale', 'DESATUALIZADO']
+  };
+  const seen = new Set();
 
-  const docs = [
-    { key: 'nfe', name: 'NF-e', uf: 'CE' },
-    { key: 'nfce', name: 'NFC-e', uf: 'CE' },
-    { key: 'cte', name: 'CT-e', uf: 'CE' },
-    { key: 'mdfe', name: 'MDF-e', uf: 'CE' }
-  ];
+  for (const row of radarList.querySelectorAll('[data-sefaz-document]')) {
+    const doc = sefazData[row.dataset.sefazDocument];
+    const rawStatus = doc?.status;
+    const candidate = isStale ? 'STALE' :
+      (rawStatus !== 'STALE' && Object.hasOwn(presentation, rawStatus) ? rawStatus : 'UNKNOWN');
+    const [classes, label] = presentation[candidate];
+    seen.add(candidate);
 
-  let rowsHtml = '';
-  const statuses = [];
-  const escapeAttribute = value => String(value).replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  })[char]);
-
-  docs.forEach(doc => {
-    const rawStatus = sefazData[doc.key]?.status;
-    const hasData = ['OK', 'WARNING', 'DANGER', 'OFF', 'CONTINGENCY'].includes(rawStatus);
-    const candidate = isStale ? 'STALE' : (hasData ? rawStatus : 'UNKNOWN');
-    statuses.push(candidate);
-
-    let rowStatusClass = 'status-unknown';
-    let statusText = 'SEM DADOS';
-
-    if (isStale) {
-      rowStatusClass = 'status-unknown status-stale';
-      statusText = 'DESATUALIZADO';
-    } else if (candidate === 'OK') {
-      rowStatusClass = 'status-ok';
-      statusText = 'NORMAL';
-    } else if (candidate === 'WARNING' || candidate === 'CONTINGENCY') {
-      rowStatusClass = 'status-warning';
-      statusText = 'INSTÁVEL';
-    } else if (candidate === 'DANGER' || candidate === 'OFF') {
-      rowStatusClass = 'status-danger';
-      statusText = 'INDISPONÍVEL';
-    } else {
-      rowStatusClass = 'status-unknown';
-      statusText = 'SEM DADOS';
-    }
-
+    const name = row.querySelector('.doc-badge').textContent;
     const description = isStale ? 'Consulta do painel desatualizada' :
-      (sefazData[doc.key]?.detail || 'Aguardando consulta ao monitor IntegraNotas');
-    const titleText = `${doc.name} (${doc.uf}): ${description}`;
-
-    rowsHtml += `
-      <div class="sefaz-radar-row ${rowStatusClass}" data-sefaz-document="${doc.key}" title="${escapeAttribute(titleText)}" aria-label="${escapeAttribute(`${doc.name} ${doc.uf}: ${statusText}`)}">
-        <div class="radar-row-info">
-          <span class="doc-badge">${doc.name}</span>
-          <span class="uf-tag">(${doc.uf})</span>
-        </div>
-        <div class="radar-row-status">
-          <span class="sefaz-status-dot" aria-hidden="true"></span>
-          <span class="latency-text">${statusText}</span>
-        </div>
-      </div>
-    `;
-  });
-
-  radarList.innerHTML = rowsHtml;
+      (doc?.detail || 'Aguardando consulta ao monitor IntegraNotas');
+    const title = name + ' (CE): ' + description;
+    const ariaLabel = name + ' CE: ' + label;
+    const className = 'sefaz-radar-row ' + classes;
+    const statusText = row.querySelector('.latency-text');
+    if (row.className !== className) row.className = className;
+    if (row.title !== title) row.title = title;
+    if (row.getAttribute('aria-label') !== ariaLabel) row.setAttribute('aria-label', ariaLabel);
+    if (statusText.textContent !== label) statusText.textContent = label;
+  }
 
   const globalBadge = document.getElementById('sefaz-global-badge');
-  if (globalBadge) {
-    const hasDanger = statuses.some(status => status === 'DANGER' || status === 'OFF');
-    const hasWarning = statuses.includes('WARNING') || statuses.includes('CONTINGENCY');
-    const hasUnknown = statuses.includes('UNKNOWN') || statuses.includes('STALE');
-    globalBadge.hidden = !(hasDanger || hasWarning || hasUnknown);
-
-    if (hasDanger) {
-      globalBadge.className = 'sefaz-global-badge status-danger';
-      globalBadge.innerHTML = '<i class="fa-solid fa-circle-xmark"></i> SERVIÇO OFFLINE';
-    } else if (hasWarning) {
-      globalBadge.className = 'sefaz-global-badge status-warning';
-      globalBadge.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> OSCILANDO';
-    } else if (hasUnknown) {
-      globalBadge.className = 'sefaz-global-badge status-unknown';
-      globalBadge.innerHTML = '<i class="fa-solid fa-circle-question"></i> SEM CONFIRMAÇÃO';
-    } else {
-      globalBadge.className = 'sefaz-global-badge status-ok';
-      globalBadge.innerHTML = '';
-    }
+  if (!globalBadge) return;
+  let summary = ['status-ok', 'fa-circle-check', ''];
+  if (seen.has('DANGER') || seen.has('OFF')) {
+    summary = ['status-danger', 'fa-circle-xmark', 'SERVIÇO OFFLINE'];
+  } else if (seen.has('WARNING') || seen.has('CONTINGENCY')) {
+    summary = ['status-warning', 'fa-triangle-exclamation', 'OSCILANDO'];
+  } else if (seen.has('UNKNOWN') || seen.has('STALE')) {
+    summary = ['status-unknown', 'fa-circle-question', 'SEM CONFIRMAÇÃO'];
   }
+
+  const [status, icon, label] = summary;
+  const className = 'sefaz-global-badge ' + status;
+  const badgeIcon = globalBadge.querySelector('i');
+  const badgeLabel = globalBadge.querySelector('span');
+  const iconClass = 'fa-solid ' + icon;
+  if (globalBadge.hidden !== !label) globalBadge.hidden = !label;
+  if (globalBadge.className !== className) globalBadge.className = className;
+  if (badgeIcon.className !== iconClass) badgeIcon.className = iconClass;
+  if (badgeLabel.textContent !== label) badgeLabel.textContent = label;
 }
 
 window.addEventListener('resize', checkFullscreen);
@@ -1877,6 +2250,9 @@ function resolveAgentRealPauseState(agent, baseConnection) {
 
 // --- LÓGICA DE EVENTOS ANIMADOS ---
 let lastEventShowTime = 0;
+let eventHideTimer = 0;
+let eventNoticesPaused = false;
+let currentScheduleEvent = null;
 const EVENT_INTERVAL_MS = 60 * 60 * 1000; // 60 MINUTOS
 const EVENT_DURATION_MS = 60 * 1000; // duração do aviso em tela cheia
 const EVENT_AVATAR_FALLBACK = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"%3E%3Crect width="96" height="96" rx="48" fill="%23e2e8f0"/%3E%3Ccircle cx="48" cy="36" r="18" fill="%2394a3b8"/%3E%3Cpath d="M16 88c4-20 17-30 32-30s28 10 32 30" fill="%2394a3b8"/%3E%3C/svg%3E';
@@ -1931,39 +2307,39 @@ function createEventParticipantNode(participant, index, partyMode) {
 }
 
 function checkEventOverlay(dashData) {
-  const eventos = dashData?.horarios?.eventos;
-  if (!Array.isArray(eventos) || eventos.length === 0) return;
+  const events = dashData?.horarios?.eventos;
+  const today = new Date();
+  const availableEvents = Array.isArray(events) ? events : [];
+  let undated = null;
+  const dated = availableEvents.find(event => {
+    if (typeof event?.data_titulo !== 'string' || !event.data_titulo.trim()) return false;
+    const date = event.data_titulo.match(/^(\d{2})\/(\d{2})(?:\/(\d{4}))?/);
+    if (!date) {
+      undated ??= event;
+      return false;
+    }
+    const [, day, month, year] = date;
+    return Number(day) === today.getDate() && Number(month) === today.getMonth() + 1 &&
+      (!year || Number(year) === today.getFullYear());
+  });
+  currentScheduleEvent = dated || undated;
+  const show = document.getElementById('show-current-event');
+  const status = document.getElementById('ticker-event-status');
+  show.disabled = !currentScheduleEvent;
+  const message = currentScheduleEvent?.data_titulo ||
+    (Array.isArray(events) ? 'Nenhum evento para hoje.' : 'Agenda indisponível.');
+  if (status.textContent !== message) status.textContent = message;
 
-  const evento = eventos[0];
-  if (!evento || typeof evento.data_titulo !== 'string') return;
-  const dateMatch = evento.data_titulo.match(/^(\d{2})\/(\d{2})(?:\/(\d{4}))?/);
-
-  // Só exibe se for HOJE
-  if (dateMatch) {
-     const day = parseInt(dateMatch[1], 10);
-     const month = parseInt(dateMatch[2], 10);
-     const year = dateMatch[3] ? parseInt(dateMatch[3], 10) : new Date().getFullYear();
-     const evtDate = new Date(year, month - 1, day);
-     const today = new Date();
-
-     if (evtDate.getDate() !== today.getDate() || evtDate.getMonth() !== today.getMonth() || evtDate.getFullYear() !== today.getFullYear()) {
-         return; // Não é hoje, então não exibe na tela inteira
-     }
-  }
+  const overlay = document.getElementById('event-overlay');
+  const eventsMenu = document.getElementById('ticker-events');
+  if (eventNoticesPaused || !currentScheduleEvent || overlay.open || eventsMenu.matches(':popover-open')) return;
 
   const now = Date.now();
   if (now - lastEventShowTime > EVENT_INTERVAL_MS) {
     lastEventShowTime = now;
-    showEventOverlay(evento);
+    showEventOverlay(currentScheduleEvent);
   }
 }
-
-
-
-
-
-
-
 
 function showEventOverlay(evento) {
   let title = evento.data_titulo || 'Evento';
@@ -2133,60 +2509,47 @@ function showEventOverlay(evento) {
     }
   }
 
+  if (!overlay.open) overlay.showModal();
   overlay.classList.add('active');
-  setTimeout(() => { overlay.classList.remove('active'); }, EVENT_DURATION_MS);
+  clearTimeout(eventHideTimer);
+  eventHideTimer = setTimeout(() => overlay.close(), EVENT_DURATION_MS);
 }
 
 
-// --- BOTAO DISCRETO PARA PAUSAR EVENTOS ---
-window.isEventPaused = false;
-if (!document.getElementById('pause-events-btn')) {
-  const btn = document.createElement('button');
-  btn.id = 'pause-events-btn';
-  btn.innerHTML = '<i class="fa-solid fa-pause"></i>';
-  btn.style.position = 'fixed';
-  btn.style.bottom = '15px';
-  btn.style.left = '15px';
-  btn.style.zIndex = '9999999';
-  btn.style.background = 'rgba(255,255,255,0.2)';
-  btn.style.border = '1px solid rgba(255,255,255,0.1)';
-  btn.style.color = '#fff';
-  btn.style.padding = '8px 12px';
-  btn.style.borderRadius = '50%';
-  btn.style.cursor = 'pointer';
-  btn.style.opacity = '0.2';
-  btn.style.transition = 'all 0.3s ease';
-  btn.title = 'Pausar avisos de evento';
+// --- CONTROLES DE EVENTOS ---
+function initEventControls() {
+  const menu = document.getElementById('ticker-events');
+  const trigger = document.getElementById('pause-events-btn');
+  const toggle = document.getElementById('toggle-event-notices');
+  const overlay = document.getElementById('event-overlay');
+  const pauseCurrent = document.getElementById('pause-current-event');
 
-  btn.onmouseover = () => { btn.style.opacity = '1'; btn.style.transform = 'scale(1.1)'; };
-  btn.onmouseout = () => {
-    btn.style.transform = 'scale(1)';
-    btn.style.opacity = window.isEventPaused ? '1' : '0.2';
-  };
+  function updateNoticeControls() {
+    trigger.classList.toggle('notices-paused', eventNoticesPaused);
+    trigger.title = eventNoticesPaused ? 'Eventos · avisos pausados' : 'Eventos';
+    trigger.setAttribute('aria-label', trigger.title);
+    toggle.textContent = eventNoticesPaused ? 'Retomar avisos' : 'Pausar avisos';
+    pauseCurrent.hidden = eventNoticesPaused;
+  }
 
-  btn.onclick = () => {
-    window.isEventPaused = !window.isEventPaused;
-    if (window.isEventPaused) {
-      btn.innerHTML = '<i class="fa-solid fa-play"></i>';
-      btn.style.background = 'rgba(239, 68, 68, 0.6)'; // vermelho discreto
-      btn.style.opacity = '1';
-      btn.title = 'Retomar avisos de evento';
-      // Força fechar se estiver aberto
-      const overlay = document.getElementById('event-overlay');
-      if (overlay) overlay.classList.remove('active');
-    } else {
-      btn.innerHTML = '<i class="fa-solid fa-pause"></i>';
-      btn.style.background = 'rgba(255,255,255,0.2)';
-      btn.style.opacity = '0.2';
-      btn.title = 'Pausar avisos de evento';
-    }
-  };
-  document.body.appendChild(btn);
+  function toggleNotices() {
+    eventNoticesPaused = !eventNoticesPaused;
+    updateNoticeControls();
+    if (eventNoticesPaused && overlay.open) overlay.close();
+  }
+
+  toggle.addEventListener('click', toggleNotices);
+  pauseCurrent.addEventListener('click', toggleNotices);
+  document.getElementById('show-current-event').addEventListener('click', () => {
+    if (!currentScheduleEvent) return;
+    menu.hidePopover();
+    lastEventShowTime = Date.now();
+    showEventOverlay(currentScheduleEvent);
+  });
+  overlay.addEventListener('close', () => {
+    if (overlay.open) return;
+    clearTimeout(eventHideTimer);
+    overlay.classList.remove('active');
+  });
+  updateNoticeControls();
 }
-
-// Interceptar o checkEventOverlay para obedecer o pause
-const oldCheck = checkEventOverlay;
-checkEventOverlay = function(dashData) {
-  if (window.isEventPaused) return;
-  oldCheck(dashData);
-};

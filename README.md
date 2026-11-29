@@ -1,6 +1,6 @@
 # InfoBoard
 
-**Versao de publicacao: 1.2.7** — veja as alteracoes em [CHANGELOG.md](CHANGELOG.md).
+**Versao de publicacao: 1.3.0** — veja as alteracoes em [CHANGELOG.md](CHANGELOG.md).
 
 Painel local de acompanhamento de filas, telefonia, chat, escalas e disponibilidade fiscal. O servidor consulta NPX, PrixChat, PBX e fontes auxiliares; o navegador apenas exibe os dados. O login do analista abre o aplicativo oficial NPX em outra janela.
 
@@ -19,6 +19,11 @@ npm run dev
 Não sobrescreva arquivos locais já configurados. A homologação usa [localhost:3001](http://localhost:3001/). Confira a porta antes de iniciar outra instância. `npm run dev` usa as integrações configuradas no `.env`; os testes automatizados usam mocks. `npm start` inicia o servidor respeitando `PORT`.
 
 O `.env` e o mapa real de analistas são locais e ignorados pelo Git. O servidor funciona sem mapa, mas perde as associações complementares de ramais. A instalação de dependências não registra serviço: isso ocorre separadamente por `instalador/install_service.js`. Os scripts históricos do instalador usam a porta 3000 e exigem revisão administrativa antes de execução; não os execute na homologação 3001.
+
+No mapa local, `ramal` é o número no PBX. Use `npxCode` para vincular pelo código
+completo da NPX e `pbxUsername` para validar o usuário cadastrado no PBX. Esses
+campos são opcionais para mapas antigos. `departamento` indica a fila usada para
+mostrar a observação PBX. Quando omitido, vale a fila atual da NPX.
 
 ## Estrutura
 
@@ -71,6 +76,8 @@ A API é de leitura e restringe acesso por IP de origem e Host/Origin. O modo de
 Para restringir a equipamentos específicos, configure `INFOBOARD_ALLOW_PRIVATE_NETWORK=false` e informe os IPs diretos das TVs em `INFOBOARD_TV_ALLOWED_IPS` e das estações em `INFOBOARD_VIEWER_ALLOWED_IPS`, separados por vírgula. Reserve esses IPs no DHCP. As listas aceitam IPs individuais IPv4 e IPv6, sem CIDR; também permitem VPN com origem fora das faixas privadas. O próprio servidor permanece liberado via loopback. Valores configurados diferentes de `true` desabilitam a liberação geral da LAN. Cabeçalhos de proxy são rejeitados mesmo quando vazios; proxies reversos exigem desenho próprio e não são habilitados automaticamente. TV e visualizador recebem os mesmos dados de leitura, sem sessões individuais. Não exponha o serviço diretamente à internet.
 
 O conector PBX valida certificados por padrão. Para CA interna, configure `NODE_EXTRA_CA_CERTS`. Existe uma opção explícita de compatibilidade TLS para legado; suas consequências estão descritas em [Segurança](docs/SEGURANCA.md).
+
+Para habilitar a fila de instalações TEF e SmartPOS, defina `SMARTPOS_API_KEY` no `.env` do InfoBoard com a chave de leitura emitida pelo SmartPOS e reinicie o InfoBoard. O servidor consulta a fila a cada 25 segundos. Se a consulta falhar, o painel indica que os últimos dados estão desatualizados.
 
 A partir da versao 1.2.5, instaladores e atualizador migram somente a URL legada `https://pbx.nossatelecom.com.br` para `https://sip33.tsinfo.net.br`. Credenciais, validacao TLS e outros endpoints sao preservados. A instalacao guarda um backup privado `.env.pbx-backup-*`; o atualizador usa seu backup privado e restaura a configuracao anterior no rollback.
 

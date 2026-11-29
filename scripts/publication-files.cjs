@@ -7,7 +7,7 @@ function isLocalOnly(relative) {
   const parts = normalized.split('/');
   const name = parts.at(-1);
   return (parts[0] === 'docs' && ['auditoria', 're'].includes(parts[1])) ||
-    normalized === '.infoboard-installation.json' ||
+    ['.infoboard-installation.json', 'skills-lock.json', 'docs/PROJETO-MODO-TV.md'].includes(normalized) ||
     ['agent-skills', '--prefix'].includes(parts[0]) ||
     normalized === 'AGENTS.md' || /^MAESTRI-[^/]+\.md$/i.test(normalized) ||
     ['scripts/alinha-perfis-skills-maestri.mjs', 'scripts/configure-global-agent-defaults.ps1',
@@ -15,7 +15,8 @@ function isLocalOnly(relative) {
       'scripts/repair-codex-launchers.ps1'].includes(normalized) ||
     parts.some(part => /^\.git(?:$|[-_.])/i.test(part) || /\.git$/i.test(part)) ||
     parts.some(part => ['.git', 'node_modules', '.maestri', '.agents', 'backups',
-    'daemon', 'artifacts', 'dist', 'coverage', 'chrome-preview-profile', 'raw'].includes(part)) ||
+    'daemon', 'artifacts', 'dist', 'coverage', 'debug_html', 'chrome-preview-profile', 'raw'].includes(part)) ||
+    name === '.DS_Store' ||
     (name.startsWith('.env') && relative !== '.env.example') ||
     /\.(?:log|zip|tgz|tap|bak|tmp|orig|pem|key|env)$/i.test(name) ||
     ['config/analysts_map.json', 'temp.json', 'html_dump.html', 'check_url.txt', 'query',

@@ -638,3 +638,20 @@ test('contrato operacional tem paridade Node e VM do navegador em todos os estad
     }
   }
 });
+
+test('ligações internas exigem códigos NPX recíprocos e estados atuais de ocupado', t => {
+  t.mock.method(Date, 'now', () => operationalNow);
+  const { getNpxInternalPeers } = require('../public/agent-state');
+  const caller = operationalAgent(2, { name: 'Analista A', dst: '4422018' });
+  const receiver = operationalAgent(2, { name: 'Analista B', code: '4422018', src: caller.code });
+  receiver.npxOperational.agentCode = receiver.code;
+  const peers = getNpxInternalPeers([caller, receiver]);
+  assert.deepEqual(peers.get(caller.code), { peer: receiver, outbound: true });
+  assert.deepEqual(peers.get(receiver.code), { peer: caller, outbound: false });
+
+  receiver.src = '4422999';
+  assert.equal(getNpxInternalPeers([caller, receiver]).size, 0);
+  receiver.src = caller.code;
+  receiver.pbxStatus = 'Busy';
+  assert.equal(getNpxInternalPeers([caller, receiver]).size, 0);
+});

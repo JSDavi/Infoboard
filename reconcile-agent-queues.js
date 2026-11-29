@@ -8,7 +8,7 @@ function reconcileAgentQueues(departments) {
 
   for (const [queue, department] of Object.entries(departments)) {
     for (const agent of department.agents || []) {
-      const digits = String(agent.ramal || agent.code || agent.extension || '').replace(/\D/g, '');
+      const digits = String(agent.code || agent.extension || agent.ramal || '').replace(/\D/g, '');
       // Apenas ramais identificáveis podem ser conciliados com segurança.
       if (digits.length < 4) continue;
       const key = digits.slice(-4);

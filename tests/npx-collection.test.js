@@ -113,16 +113,16 @@ test('PBX apenas complementa cartão que já veio da fila NPX', async t => {
   t.after(fixture.close);
   fixture.evaluate(`
     loadAnalystsMap = () => ({
-      'Davi Oliveira': { ramal: '2002', departamento: 'InfoBrasil_Suporte' }
+      'Analista cadastrado': { npxCode: '4422023', ramal: '2009', pbxUsername: '852009.exemplo', departamento: 'InfoBrasil_Suporte' }
     });
     lastPbxData = {
-      '2002': { status: 'Free', number: '', duration: 0, durationStr: '', direction: null }
+      '2009': { status: 'Free', username: '852009.Exemplo', number: '', duration: 0, durationStr: '', direction: null }
     };
     getPbxConnectionStatus = () => ({ authenticated: true, error: null });
     getPrixUsersMoments = async () => [];
     apiGet = async (endpoint, params) => {
       if (endpoint.includes('details')) return { details: params.queue === 'InfoBrasil_Suporte'
-        ? [{ name: 'Davi', code: '4422002', extension: '4422002', status: 1, paused: 0 }]
+        ? [{ name: 'Analista na fila', code: '4422023', extension: '4422023', status: 1, paused: 0 }]
         : [] };
       if (endpoint.includes('totals')) return { total_wait: 0, wait: '00:00' };
       return { wait_calls: [] };
@@ -137,6 +137,8 @@ test('PBX apenas complementa cartão que já veio da fila NPX', async t => {
   assert.equal(support.agents.length, 1);
   assert.equal(support.agents[0].npxQueuePresent, true);
   assert.equal(support.agents[0].pbxStatus, 'Free');
+  assert.equal(support.agents[0].pbxExtension, '2009');
+  assert.equal(support.agents[0].code, '4422023');
   assert.equal(support.agents_online, 1);
   assert.equal(support.agents_free, 1);
 });

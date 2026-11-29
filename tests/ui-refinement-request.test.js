@@ -49,8 +49,6 @@ test('SEFAZ usa opção 1 minimalista: 4 cards em linha, ponto colorido, rótulo
   // Estrutura: texto à esquerda e ponto + rótulo à direita
   assert.match(htmlSource, /class="sefaz-status-dot"/);
   assert.match(htmlSource, /class="radar-row-status"/);
-  assert.match(appSource, /class="sefaz-status-dot"/);
-  assert.match(appSource, /class="radar-row-status"/);
 
   // Estados e rótulos conformes: NORMAL, INSTÁVEL, INDISPONÍVEL, sem falso NORMAL
   assert.match(appSource, /NORMAL/);

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { applyPbxObservationToAgent } = require('../pbx-agent-state');
+const { applyPbxObservationToAgent, getMappedPbxObservation } = require('../pbx-agent-state');
 const { getAgentConnectionState } = require('../public/agent-state');
 
 function npxOffline(queue) {
@@ -62,5 +62,24 @@ test('PBX registrado no setor cadastrado conserva status e chamada', () => {
   assert.equal(agent.pbxMonitorConfirmed, true);
   assert.equal(agent.pbxStatus, 'Busy');
   assert.equal(agent.pbxNumber, '85999999999');
+  assert.equal(agent.pbxExtension, '2002');
   assert.equal(getAgentConnectionState(agent).isRealPbxCall, true);
+});
+
+test('vincula pelo código NPX e valida o usuário do ramal PBX cadastrado', () => {
+  const map = { Pessoa: { npxCode: '4422023', ramal: '2009', pbxUsername: '852009.Pessoa' } };
+  const pbxData = { 2009: { status: 'Busy', username: '852009.pessoa' } };
+  const agent = { code: '4422023', name: 'Pessoa na Fila' };
+  assert.equal(getMappedPbxObservation(agent, map, pbxData).pbxInfo, pbxData[2009]);
+  assert.equal(getMappedPbxObservation({ code: '4422010', name: 'Pessoa' }, map, pbxData).ramal, null);
+  pbxData[2009].username = '852009.Outro';
+  assert.equal(getMappedPbxObservation(agent, map, pbxData).pbxInfo, undefined);
+});
+
+test('mapas antigos aceitam uma abreviação inequívoca e ignoram correspondências ambíguas', () => {
+  const agent = { code: '4422002', name: 'Pessoa' };
+  const map = { 'Pessoa Silva': { ramal: '2002' } };
+  assert.equal(getMappedPbxObservation(agent, map, {}).ramal, '2002');
+  map['Pessoa Costa'] = '2003';
+  assert.equal(getMappedPbxObservation(agent, map, {}).ramal, null);
 });

@@ -31,7 +31,8 @@ test('interface só consulta dados e não oferece login, troca de fila ou comand
 test('cards de todos os status não indicam clique; métricas ficam restritas ao ícone', () => {
   assert.match(css, /\.analyst-card\s*\{[^}]*cursor:\s*default\s*;/s);
   assert.doesNotMatch(app, /card\.addEventListener\(['"]click['"]/);
-  assert.match(app, /card\.querySelector\(['"]\.details-btn['"]\)\.addEventListener\(['"]click['"]/);
+  assert.match(app, /<button type="button" class="details-btn"[^>]*aria-expanded="false"/);
+  assert.match(app, /event\.target\.closest\(['"]\.details-btn['"]\)/);
 });
 
 test('arquivos de controle de analista não fazem parte da execução', () => {

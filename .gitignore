@@ -10,6 +10,8 @@ test_nossatelecom_real.js
 # Estado local de agentes, recuperacao e servicos gerados.
 /.maestri/
 /.agents/
+/skills-lock.json
+/docs/PROJETO-MODO-TV.md
 # Maestri e agentes: arquivos locais de coordenacao, nunca distribuidos.
 /agent-skills/
 /AGENTS.md

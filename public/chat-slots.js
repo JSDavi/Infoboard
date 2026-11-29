@@ -2,6 +2,8 @@
 (function (root) {
   'use strict';
 
+  const PENDING_CARD = '@infoboard/pendentes';
+
   function parseStoredObject(raw, fallback = {}) {
     try {
       const value = JSON.parse(raw || 'null');
@@ -27,68 +29,99 @@
     return groups;
   }
 
-  function getVisibleLayout(savedGroups, busyAgents, showPending) {
+  function migrateGroups(savedGroups, showPending) {
     const groups = normalizeGroups(savedGroups);
-    const slots = Array.from({ length: showPending ? 2 : 3 }, () => []);
-    const activeNames = new Set(busyAgents.map(agent => agent.name));
+    return showPending
+      ? { 0: [], 1: groups[0], 2: [...groups[1], ...groups[2]] }
+      : groups;
+  }
 
-    for (let originalSlot = 0; originalSlot < 3; originalSlot++) {
-      // Pendentes ocupa a terceira coluna: o grupo fixado no slot 2
-      // aparece temporariamente no slot 1, sem alterar sua configuração salva.
-      const visibleSlot = showPending && originalSlot === 2 ? 1 : originalSlot;
-      for (const name of groups[originalSlot]) {
-        if (activeNames.has(name)) slots[visibleSlot].push(name);
-      }
+  function getVisibleLayout(savedGroups, busyAgents, showPending) {
+    const activeNames = new Set(busyAgents.map(agent => agent.name));
+    if (showPending) activeNames.add(PENDING_CARD);
+    const slots = Object.values(normalizeGroups(savedGroups))
+      .map(members => members.filter(name => activeNames.has(name)));
+
+    let pendingSlot = slots.findIndex(members => members.includes(PENDING_CARD));
+    if (showPending && pendingSlot === -1) {
+      pendingSlot = 0;
+      slots[pendingSlot].unshift(PENDING_CARD);
     }
 
     const pinnedNames = new Set(slots.flat());
     return {
       slots,
-      rotatingAgents: busyAgents.filter(agent => !pinnedNames.has(agent.name)),
-      freeSlots: slots.flatMap((members, index) => members.length === 0 ? [index] : [])
+      pendingSlot,
+      rotatingAgents: busyAgents.filter(agent => !pinnedNames.has(agent.name))
     };
   }
 
-  // A posição 2 só é exibida junto à posição 1 enquanto Pendentes está visível.
-  // Um arraste na posição temporária não deve alterar o agrupamento salvo sem intenção.
-  function applyDropToGroups(savedGroups, draggedName, visibleSlot, targetName, showPending) {
-    const groups = normalizeGroups(savedGroups);
-    const limit = showPending ? 2 : 3;
-    if (typeof draggedName !== 'string' || !draggedName ||
-        !Number.isInteger(visibleSlot) || visibleSlot < 0 || visibleSlot >= limit ||
-        draggedName === targetName) return groups;
+  function normalizeOrder(mode) {
+    return ['livre', 'alfabetica', 'atendimentos', 'menos-atendimentos'].includes(mode) ? mode : 'livre';
+  }
 
-    const findSlot = name => {
-      for (let slot = 0; slot < 3; slot++) {
-        if (groups[slot].includes(name)) return slot;
+  function distributeAgents(slots, agents, pendingSlot, mode, placements, stacked) {
+    const available = slots.map((_, index) => index).filter(index => index !== pendingSlot);
+    const buckets = slots.map(() => []);
+    const byName = new Map(agents.map(agent => [agent.name, agent]));
+    const compareNames = (a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base', numeric: true });
+
+    if (mode !== 'livre') {
+      const sorted = [...agents].sort((a, b) => {
+        if (mode === 'alfabetica') return compareNames(a, b);
+        const difference = a.tickets.length - b.tickets.length;
+        return (mode === 'atendimentos' ? -difference : difference) || compareNames(a, b);
+      });
+      if (stacked) {
+        // Em uma coluna na tela, lê-se um grupo inteiro antes do próximo.
+        const size = Math.floor(sorted.length / available.length);
+        let start = 0;
+        available.forEach((slot, index) => {
+          const end = start + size + (index < sorted.length % available.length ? 1 : 0);
+          buckets[slot].push(...sorted.slice(start, end));
+          start = end;
+        });
+      } else {
+        sorted.forEach((agent, index) => buckets[available[index % available.length]].push(agent));
       }
-      return -1;
-    };
-    const sourceSlot = findSlot(draggedName);
-    const targetSlot = targetName ? findSlot(targetName) : -1;
-
-    let destination = visibleSlot;
-    if (targetSlot !== -1) {
-      // Soltar em cima de um analista agrupa na coluna original dele.
-      destination = targetSlot;
-    } else if (showPending && visibleSlot === 1) {
-      // Sem alvo definido, mantém o grupo de origem se ele já ocupa esta posição.
-      if (sourceSlot === 1 || sourceSlot === 2) destination = sourceSlot;
-      else destination = groups[1].length > 0 ? 1 : groups[2].length > 0 ? 2 : 1;
+      return buckets;
     }
 
-    // Um alvo rotativo precisa ser fixado mesmo quando a origem já está no slot.
-    if (sourceSlot === destination && (!targetName || targetSlot === destination)) return groups;
-
-    for (let slot = 0; slot < 3; slot++) {
-      groups[slot] = groups[slot].filter(name => name !== draggedName);
+    // Mantém os cartões automáticos onde estavam até saírem da lista.
+    for (const [name, slot] of placements) {
+      if (byName.has(name) && available.includes(slot)) buckets[slot].push(byName.get(name));
+      else placements.delete(name);
     }
-    if (targetName && targetSlot === -1) groups[destination].push(targetName);
-    groups[destination].push(draggedName);
+    for (const agent of agents) {
+      if (placements.has(agent.name)) continue;
+      const size = slot => slots[slot].length + buckets[slot].length;
+      const slot = available.reduce((smallest, candidate) => size(candidate) < size(smallest) ? candidate : smallest);
+      buckets[slot].push(agent);
+      placements.set(agent.name, slot);
+    }
+    return buckets;
+  }
+
+  function applyDropToGroups(savedGroups, draggedName, slot, visibleNames, beforeName) {
+    const groups = normalizeGroups(savedGroups);
+    if (typeof draggedName !== 'string' || !draggedName ||
+        !Number.isInteger(slot) || slot < 0 || slot >= 3) return groups;
+
+    const visible = visibleNames.filter(name => name !== draggedName);
+    const index = visible.indexOf(beforeName);
+    visible.splice(index === -1 ? visible.length : index, 0, draggedName);
+
+    // Persistir a ordem visível também mantém os cartões que estavam no carrossel no destino.
+    const arranged = new Set(visible);
+    for (const key of Object.keys(groups)) {
+      groups[key] = groups[key].filter(name => !arranged.has(name));
+    }
+    groups[slot].unshift(...visible);
     return groups;
   }
 
-  const api = { parseStoredObject, normalizeGroups, getVisibleLayout, applyDropToGroups };
+  const api = { PENDING_CARD, parseStoredObject, normalizeGroups, migrateGroups, getVisibleLayout,
+    normalizeOrder, distributeAgents, applyDropToGroups };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.InfoBoardChatSlots = api;
 })(typeof window !== 'undefined' ? window : globalThis);

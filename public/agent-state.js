@@ -119,6 +119,30 @@
     };
   }
 
+  function getNpxInternalPeers(agents) {
+    const busyByCode = new Map();
+    for (const agent of agents) {
+      const code = String(agent.code ?? '').trim();
+      if (!/^\d+$/.test(code)) continue;
+      const state = getAgentConnectionState(agent);
+      if (!state.isNpxBusy || state.isRealNpxCall) continue;
+      busyByCode.set(code, busyByCode.has(code) ? null : agent);
+    }
+
+    const peers = new Map();
+    for (const [code, agent] of busyByCode) {
+      if (!agent) continue;
+      const matches = [['src', 'dst'], ['dst', 'src']].flatMap(([field, oppositeField]) => {
+        const peerCode = String(agent[field] ?? '').trim();
+        const peer = busyByCode.get(peerCode);
+        return peerCode !== code && peer?.name && String(peer[oppositeField] ?? '').trim() === code
+          ? [{ peer, outbound: field === 'dst' }] : [];
+      });
+      if (matches.length === 1) peers.set(code, matches[0]);
+    }
+    return peers;
+  }
+
   function getAgentPriority(agent) {
     const state = getAgentConnectionState(agent);
     if (state.isRealPbxCall) return 1;
@@ -159,5 +183,5 @@
     return { source: null, number: 'Em Ligação', outbound: false };
   }
 
-  return { getNpxSipRegistration, getAgentConnectionState, getAgentPriority, getAgentCategory, getAgentDisplayedCall };
+  return { getNpxSipRegistration, getAgentConnectionState, getAgentPriority, getAgentCategory, getAgentDisplayedCall, getNpxInternalPeers };
 });

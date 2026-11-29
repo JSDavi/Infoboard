@@ -1,5 +1,15 @@
 # Historico de versoes do InfoBoard
 
+## 1.3.0 - 29/11/2026
+
+- Atualiza o painel de atendimento com os modos Analista e TV. O F11 mantém os cabeçalhos das três áreas, os indicadores e o relógio.
+- Adiciona foco nas filas de Voz, identificação de ramais NPX e PBX e indicadores direcionais de chamadas internas quando confirmadas.
+- Reorganiza o PrixChat com contagem por analista, ordenação, arraste, tela de detalhes e espaço ajustável.
+- Adiciona o Monitor TEF com fila de instalações TEF e SmartPOS, destaque por urgência e detalhes da solicitação.
+- Atualiza a consulta SEFAZ e melhora a indicação de falhas de coleta.
+- Sinaliza dados de Voz desatualizados, preserva o foco no PrixChat, oculta nomes e mensagens pendentes no F11 e mostra o nível de urgência do Monitor TEF por escrito.
+- Atualiza a dependência transitiva `follow-redirects` para corrigir um alerta de segurança.
+
 ## 1.2.7 - 29/10/2026
 
 - Exibe na fila somente analistas presentes na Beatriz; o PBX complementa o estado de um cartão existente, sem criar presença nem contagem online por conta própria.

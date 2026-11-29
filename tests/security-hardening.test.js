@@ -59,7 +59,7 @@ test('frontend rejeita imagem externa e usa fallback sem rede', () => {
 
 test('overlay de eventos renderiza dados remotos como texto e sem fallback externo', () => {
   const start = appSource.indexOf('function showEventOverlay(');
-  const end = appSource.indexOf('// --- BOTAO DISCRETO PARA PAUSAR EVENTOS ---', start);
+  const end = appSource.indexOf('// --- CONTROLES DE EVENTOS ---', start);
   const overlaySource = appSource.slice(start, end);
 
   assert.ok(start >= 0 && end > start, 'renderizador do overlay deve existir');
@@ -72,10 +72,38 @@ test('overlay de eventos renderiza dados remotos como texto e sem fallback exter
   assert.match(overlaySource, /appendChild\(createEventParticipantNode\(p, index, (?:true|false)\)\)/);
 });
 
-test('preferência de movimento reduzido também desativa o marquee contínuo', () => {
-  const start = cssSource.indexOf('@media (prefers-reduced-motion: reduce)');
-  const end = cssSource.indexOf('#voice-half .sefaz-global-badge', start);
-  const reducedMotionCss = cssSource.slice(start, end);
+test('movimento reduzido abre a escala sem animação e permite leitura pelo teclado', () => {
+  const start = appSource.indexOf('function initTickerMotion()');
+  const end = appSource.indexOf('// Relógio digital', start);
+  const ticker = { dataset: {} };
+  const viewport = {};
+  const handlers = {};
+  const toggle = {
+    addEventListener: (name, handler) => { handlers[name] = handler; },
+    setAttribute: (name, value) => { toggle[name] = value; }
+  };
+  const elements = { 'ticker-bar': ticker, 'ticker-viewport': viewport, 'ticker-motion-btn': toggle };
+  const preference = {
+    matches: true,
+    addEventListener: (name, handler) => { handlers[name] = handler; }
+  };
+  const context = vm.createContext({
+    document: { getElementById: id => elements[id] },
+    window: { matchMedia: () => preference }
+  });
+  vm.runInContext(appSource.slice(start, end), context);
+  context.initTickerMotion();
 
-  assert.match(reducedMotionCss, /\.ticker-text\s*\{[\s\S]*?animation:\s*none;[\s\S]*?transform:\s*none;/);
+  assert.equal(ticker.dataset.scrollMode, 'manual');
+  assert.equal(viewport.tabIndex, 0);
+  assert.equal(toggle.textContent, 'Animar');
+  assert.equal(toggle['aria-label'], 'Animar escala');
+  assert.match(cssSource, /\[data-scroll-mode="manual"\] \.ticker-content-wrap\s*\{[^}]*overflow-x:\s*auto/);
+  assert.match(cssSource, /\[data-scroll-mode="moving"\] \.ticker-text\s*\{[^}]*animation:\s*marqueeTicker/);
+
+  handlers.click();
+  assert.equal(ticker.dataset.scrollMode, 'moving');
+  assert.equal(viewport.tabIndex, -1);
+  assert.equal(toggle.textContent, 'Pausar');
+  assert.equal(toggle['aria-label'], 'Pausar escala');
 });

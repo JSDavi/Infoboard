@@ -4,6 +4,10 @@
 .git/
 .maestri/
 .agents/
+/skills-lock.json
+/docs/PROJETO-MODO-TV.md
+/debug_html/
+.DS_Store
 agent-skills/
 AGENTS.md
 MAESTRI-*.md
