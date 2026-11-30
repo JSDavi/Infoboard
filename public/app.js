@@ -31,6 +31,7 @@ const savedChatLayout = readChatPreference(CHAT_LAYOUT_STORAGE, null);
 let chatSlotGroups = savedChatLayout ? InfoBoardChatSlots.normalizeGroups(savedChatLayout) : null;
 let chatOrder = InfoBoardChatSlots.normalizeOrder(readChatPreference(CHAT_ORDER_STORAGE, {}).mode);
 const freeChatPlacements = new Map();
+let previousPendingSlot = -1;
 let openChatAnalyst = null;
 let renderedChatDetails = '';
 let carouselPaused = false;
@@ -1003,6 +1004,12 @@ function renderPrixChat(realData) {
     members => members.filter(name => name === PENDING_CARD)
   );
   const { slots, rotatingAgents, pendingSlot } = InfoBoardChatSlots.getVisibleLayout(layoutGroups, busyAgents, pending.length > 0);
+  if (pendingSlot === -1 && previousPendingSlot !== -1) {
+    // A coluna liberada volta a receber cartões automáticos sem mexer nos fixados.
+    freeChatPlacements.clear();
+    chatCarouselIndex = 0;
+  }
+  previousPendingSlot = pendingSlot;
   const styles = getComputedStyle(container);
   const rowHeight = parseFloat(styles.getPropertyValue('--prix-pill-height'));
   const gap = parseFloat(styles.getPropertyValue('--prix-pill-gap'));
@@ -1545,12 +1552,15 @@ function updateUI(data) {
           } else if (connection.isNpxBusy) {
             statusClass = 'status-2';
             const internalCall = internalPeers.get(String(agent.code ?? '').trim());
-            const peerName = internalCall?.peer.name;
-            const hint = internalCall
+            const peerName = internalCall?.peer?.name;
+            const endpoint = peerName || internalCall?.ramal;
+            const hint = peerName
               ? (internalCall.outbound ? 'Ligação interna para ' : 'Ligação interna de ') + peerName
-              : 'O monitor NPX informa ocupado. A outra ponta da ligação não foi identificada.';
-            const badgeContent = internalCall
-              ? `Interna <span class="internal-call-arrow ${internalCall.outbound ? 'outbound' : 'inbound'}"><span class="visually-hidden">${internalCall.outbound ? '→' : '←'}</span></span> <span class="badge-detail-text">${escapePanelHtml(peerName)}</span>`
+              : endpoint
+                ? (internalCall.outbound ? 'Ramal de destino informado pelo NPX: ' : 'Ramal de origem informado pelo NPX: ') + endpoint
+                : 'O monitor NPX informa ocupado. A outra ponta da ligação não foi identificada.';
+            const badgeContent = endpoint
+              ? `${peerName ? 'Interna' : 'Ramal'} <span class="internal-call-arrow ${internalCall.outbound ? 'outbound' : 'inbound'}"><span class="visually-hidden">${internalCall.outbound ? '→' : '←'}</span></span> <span class="badge-detail-text">${escapePanelHtml(endpoint)}</span>`
               : 'Ocupado na NPX';
             badgeHtml = `<span class="status-text-badge status-2" title="${escapePanelHtml(hint)}">${badgeContent}</span>`;
           } else if (connection.isNpxRinging) {

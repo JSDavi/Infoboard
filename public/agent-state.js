@@ -120,25 +120,40 @@
   }
 
   function getNpxInternalPeers(agents) {
-    const busyByCode = new Map();
+    const agentsByEndpoint = new Map();
+    const busy = new Set();
     for (const agent of agents) {
       const code = String(agent.code ?? '').trim();
       if (!/^\d+$/.test(code)) continue;
+      // O ramal NPX abreviado pertence ao código NPX, não ao mapa do PBX.
+      const aliases = /^44220\d{2}$/.test(code) ? [code, code.slice(-4)] : [code];
+      for (const alias of aliases) {
+        agentsByEndpoint.set(alias, agentsByEndpoint.has(alias) ? null : agent);
+      }
       const state = getAgentConnectionState(agent);
-      if (!state.isNpxBusy || state.isRealNpxCall) continue;
-      busyByCode.set(code, busyByCode.has(code) ? null : agent);
+      if (state.isNpxBusy && !state.isRealNpxCall) busy.add(agent);
     }
 
     const peers = new Map();
-    for (const [code, agent] of busyByCode) {
-      if (!agent) continue;
-      const matches = [['src', 'dst'], ['dst', 'src']].flatMap(([field, oppositeField]) => {
-        const peerCode = String(agent[field] ?? '').trim();
-        const peer = busyByCode.get(peerCode);
-        return peerCode !== code && peer?.name && String(peer[oppositeField] ?? '').trim() === code
-          ? [{ peer, outbound: field === 'dst' }] : [];
+    for (const agent of busy) {
+      const code = String(agent.code).trim();
+      if (agentsByEndpoint.get(code) !== agent) continue;
+      const references = [['src', 'dst'], ['dst', 'src']].flatMap(([field, oppositeField]) => {
+        const endpoint = String(agent[field] ?? '').trim();
+        const peer = agentsByEndpoint.get(endpoint);
+        if (!peer || peer === agent) return [];
+        const reciprocal = busy.has(peer) && peer.name &&
+          agentsByEndpoint.get(String(peer[oppositeField] ?? '').trim()) === agent;
+        return [{ peer, endpoint, outbound: field === 'dst', reciprocal }];
       });
-      if (matches.length === 1) peers.set(code, matches[0]);
+      const confirmed = references.filter(reference => reference.reciprocal);
+      if (confirmed.length === 1) {
+        const { peer, outbound } = confirmed[0];
+        peers.set(code, { peer, outbound });
+      } else if (references.length === 1) {
+        const { endpoint, outbound } = references[0];
+        peers.set(code, { ramal: /^44220\d{2}$/.test(endpoint) ? endpoint.slice(-4) : endpoint, outbound });
+      }
     }
     return peers;
   }

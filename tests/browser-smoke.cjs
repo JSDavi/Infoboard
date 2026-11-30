@@ -142,7 +142,7 @@ async function main() {
         }
         agent.npxOperational.status = 2; const busy = show();
         const peer = { ...agent, name: 'Analista interno', code: '4422018', ramal: '2018',
-          src: agent.code, npxOperational: { ...agent.npxOperational, agentCode: '4422018' } };
+          src: '2002', npxOperational: { ...agent.npxOperational, agentCode: '4422018' } };
         agent.dst = peer.code;
         dept.agents.push(peer);
         show();
@@ -152,6 +152,12 @@ async function main() {
             !outbound.parentElement.textContent.includes(peer.name) ||
             !inbound.parentElement.textContent.includes(agent.name)) {
           return { ok: false, reason: 'Ligação interna sem os nomes e setas de direção' };
+        }
+        peer.src = '';
+        agent.dst = '2018';
+        const reference = show();
+        if (!/^Ramal\\s+→\\s+2018$/.test(reference.badge)) {
+          return { ok: false, reason: 'Destino NPX unilateral deve mostrar a seta e o ramal', reference };
         }
         dept.agents.pop();
         delete agent.dst;
@@ -481,6 +487,21 @@ async function main() {
       const buildAgents = count => Array.from({ length: count }, (_, id) => ({
         id, name: 'Analista ' + id, tickets: [{ client: 'Cliente' }]
       }));
+      const previousGroups = chatSlotGroups;
+      chatSlotGroups = { 0: [], 1: [], 2: ['Analista 4'] };
+      freeChatPlacements.clear();
+      chat.agents = buildAgents(5);
+      chat.pending = originalPending;
+      renderPrixChat(chat);
+      const leftSlot = () => board.querySelector('.chat-slot-zone[data-slot-index="0"]');
+      const displaysPendingOnLeft = leftSlot().querySelector('.chat-pending') && !leftSlot().querySelector('.chat-analyst');
+      chat.pending = [];
+      renderPrixChat(chat);
+      const fillsReleasedColumn = !!(displaysPendingOnLeft && leftSlot().querySelector('.chat-analyst') &&
+        board.querySelector('.chat-slot-zone[data-slot-index="2"] [data-chat-card="Analista 4"]') &&
+        !board.querySelector('.chat-pending'));
+      chatSlotGroups = previousGroups;
+      freeChatPlacements.clear();
       chat.agents = buildAgents(5);
       renderPrixChat(chat);
       const allFit = board.querySelectorAll('.chat-analyst').length === 5 && carousel.hidden &&
@@ -761,7 +782,7 @@ async function main() {
       resizeByKey('ArrowDown');
       const restored = panels.firstElementChild === overview && splitter.getAttribute('aria-valuenow') === '50';
       const metrics = { summaryOnly, showsPending, queueVisualHierarchy, volumeStyle, volumeUsesAllAnalysts, detailsHeaderStyled,
-        pendingNormal, pendingFullscreen, hidesEmptyQueue, prixLink, detailsOrdered, detailsCentered,
+        pendingNormal, pendingFullscreen, hidesEmptyQueue, fillsReleasedColumn, prixLink, detailsOrdered, detailsCentered,
         clockHidden, clockVisible, stackedPanels, resized, swapped, restored, allFit, rotatesOverflow, movedByDragging, groupedByDragging,
         reorderedInColumn, pendingMoved, pendingPositionSaved, dragOnly,
         groupedScrollNormal: groupedScrollNormal.ok, groupedScrollFullscreen: groupedScrollFullscreen.ok,

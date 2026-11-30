@@ -1,5 +1,10 @@
 # Historico de versoes do InfoBoard
 
+## 1.3.1 - 30/11/2026
+
+- Redistribui os cartões automáticos no modo Livre do PrixChat quando o último pendente é puxado. Os cartões fixados mantêm a posição.
+- Mostra a direção e o ramal em ligações NPX com apenas uma ponta identificada. Exibe o nome do outro analista quando o monitor confirma os dois lados.
+
 ## 1.3.0 - 29/11/2026
 
 - Atualiza o painel de atendimento com os modos Analista e TV. O F11 mantém os cabeçalhos das três áreas, os indicadores e o relógio.
