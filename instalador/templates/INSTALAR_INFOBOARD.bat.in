@@ -92,7 +92,7 @@ cls
 echo ===============================================================================
 echo                    !C_CYAN!!C_BOLD!INFOBRASIL - INSTALADOR DO INFOBOARD TV!C_RESET!
 echo ===============================================================================
-echo !C_GRAY!  Versao: 1.3.1 ^| Repositorio: https://github.com/JSDavi/Infoboard.git!C_RESET!
+echo !C_GRAY!  Versao: 1.3.2 ^| Repositorio: https://github.com/JSDavi/Infoboard.git!C_RESET!
 echo.
 echo !C_BOLD!Etapas do Assistente de Instalacao:!C_RESET!
 echo   !C_CYAN![ 1/6 ]!C_RESET! Verificacao e Preparacao do Node.js LTS
@@ -109,7 +109,7 @@ echo.
 :: =============================================================================
 :ETAPA_1
 echo -------------------------------------------------------------------------------
-echo [ETAPA 1/6] Validar Node 22 ou superior e npm funcional.
+echo !C_CYAN!!C_BOLD![ ETAPA 1/6 ] Validar Node 22 ou superior e npm funcional.!C_RESET!
 echo Se necessario: MSI oficial LTS com SHA256 e assinatura verificados.
 call :PS_RUN EnsureNode
 set "IB_NATIVE_EXIT=!errorlevel!"
@@ -122,7 +122,7 @@ if not "!IB_NATIVE_EXIT!"=="0" (
     call :ERRO_FATAL "ETAPA 1/6 - Node" "101" "Runtime nao confirmado. Operacao interrompida." "Confira o diagnostico Node, internet, ACL e MSI."
     exit /b 1
 )
-echo [OK] Node e npm validados. Proxima etapa: pasta e arquivos.
+echo !C_GREEN![OK 1/6] Node e npm validados.!C_RESET!
 
 :ETAPA_2
 )
@@ -232,7 +232,7 @@ if "!TARGET_DIR!"=="" set "TARGET_DIR=!DEFAULT_TARGET!"
 
 :PASTA_DEFINIDA
 echo.
-echo [ETAPA 2/6] Validando origem, pacote infoboard/server.js e ausencia de reparse points.
+echo !C_CYAN![EM EXECUCAO] Validando origem e destino dos arquivos do InfoBoard.!C_RESET!
 echo Segredos, backups, .git_old, .maestri e docs/auditoria nao serao copiados.
 echo config/analysts_map.json existente sera preservado.
 echo Qualquer falha do Robocopy interrompe a instalacao, sem fallback.
@@ -246,6 +246,7 @@ if errorlevel 1 (
     call :ERRO_FATAL "ETAPA 2/6 - Pacote" "202" "Identidade do pacote de destino nao confirmada." "Corrija a causa; recusas nao recebem fallback."
     exit /b 1
 )
+echo !C_GREEN![OK 2/6] Estrutura de arquivos do InfoBoard validada.!C_RESET!
 
 :: =============================================================================
 :: ETAPA 3/6: ASSISTENTE DE CONFIGURACAO E CREDENCIAIS (.ENV)
@@ -386,6 +387,9 @@ echo.
 
 
 :ETAPA_4
+echo !C_GREEN![OK 3/6] Configuracao da instalacao pronta.!C_RESET!
+echo -------------------------------------------------------------------------------
+echo !C_CYAN!!C_BOLD![ ETAPA 4/6 ] Preparacao das dependencias de producao!C_RESET!
 powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; try { . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:TARGET_DIR 'instalador/pbx-config.ps1')))); Invoke-IBPbxInstallMigration $env:TARGET_DIR } catch { Write-Host 'Falha na migracao PBX; configuracao exige verificacao.'; exit 1 }"
 if errorlevel 1 (
     call :ERRO_FATAL "ETAPA 4/6 - PBX" "406" "Migracao PBX nao confirmada." "Confira permissoes e o backup privado do .env."
@@ -407,7 +411,7 @@ set "PBX_KEY="
 set "TG_TOKEN="
 set "TG_CHAT="
 echo -------------------------------------------------------------------------------
-echo [ETAPA 4/6] Instalacao e verificacao das dependencias de producao.
+echo !C_CYAN![EM EXECUCAO] Instalacao e verificacao das dependencias de producao.!C_RESET!
 call :PS_RUN ValidateApp
 if errorlevel 1 (
     call :ERRO_FATAL "ETAPA 4/6 - Pasta" "402" "Pasta alterada ou identidade invalida." "Corrija a causa; recusas nao recebem fallback."
@@ -424,11 +428,11 @@ if errorlevel 1 (
     call :ERRO_FATAL "ETAPA 4/6 - NPM" "401" "Dependencias nao confirmadas." "Confira o codigo e npm.log privado, internet/proxy e lockfile."
     exit /b 1
 )
-echo [OK] npm concluiu e node-windows foi localizado.
+echo !C_GREEN![OK 4/6] npm concluiu e node-windows foi localizado.!C_RESET!
 
 :ETAPA_5
 echo -------------------------------------------------------------------------------
-echo [ETAPA 5/6] Firewall da pasta validada, usando PORT do .env.
+echo !C_CYAN!!C_BOLD![ ETAPA 5/6 ] Firewall da pasta validada, usando PORT do .env.!C_RESET!
 echo Regras legadas sem vinculo verificavel com esta pasta serao preservadas.
 call :PS_RUN FirewallInstall
 if errorlevel 1 (
@@ -436,11 +440,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [OK] Regra de entrada, programa e porta conferidos.
+echo !C_GREEN![OK 5/6] Regra de entrada, programa e porta conferidos.!C_RESET!
 
 :ETAPA_6
 echo -------------------------------------------------------------------------------
-echo [ETAPA 6/6] Servico vinculado a pasta, HTTP e atalhos.
+echo !C_CYAN!!C_BOLD![ ETAPA 6/6 ] Servico vinculado a pasta, HTTP e atalhos!C_RESET!
 call :PS_RUN ValidateApp
 if errorlevel 1 (
     call :ERRO_FATAL "ETAPA 6/6 - Identidade" "601" "Pasta invalida antes dos servicos." "Corrija a causa; recusas nao recebem fallback."
@@ -475,7 +479,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo INSTALACAO CONCLUIDA: pacote, npm, firewall, servico e HTTP verificados.
+echo !C_GREEN!!C_BOLD![OK 6/6] INSTALACAO CONCLUIDA: pacote, npm, firewall, servico e HTTP verificados.!C_RESET!
 echo Pasta: "!TARGET_DIR!"
 echo O atalho Abrir Painel Infoboard usa a porta configurada no .env.
 echo Log privado: "%LOCALAPPDATA%\Infoboard\installer-logs\!IB_RUN_ID!\events.log"
@@ -498,9 +502,9 @@ exit /b 0
 set "ERR_STEP=%~1"
 set "IB_ERR_CODE=%~2"
 echo.
-echo [FALHA] !ERR_STEP! - codigo !IB_ERR_CODE!.
+echo !C_RED!!C_BOLD![FALHA] !ERR_STEP! - codigo !IB_ERR_CODE!.!C_RESET!
 echo %~3
-echo %~4
+echo !C_YELLOW![ACAO] %~4!C_RESET!
 call :PS_RUN LogFailure
 if errorlevel 1 echo [AVISO] Falha ao registrar codigo no log privado.
 echo Log privado: "%LOCALAPPDATA%\Infoboard\installer-logs\!IB_RUN_ID!\events.log"

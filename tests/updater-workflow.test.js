@@ -19,7 +19,13 @@ if($begin -lt 0 -or $end -le $begin){throw 'Payload ausente'}
 . ([scriptblock]::Create($raw.Substring($begin,$end-$begin)))
 $fixture=$env:IB_FIXTURE
 $script:events = [Collections.Generic.List[string]]::new()
+$script:consoleColors = [Collections.Generic.List[object]]::new()
 $script:health=0
+function Write-Host {
+  param($Object, [ConsoleColor]$ForegroundColor = 'Gray')
+  $script:consoleColors.Add(@{Text=[string]$Object; Color=[string]$ForegroundColor})
+  Microsoft.PowerShell.Utility\Write-Host $Object -ForegroundColor $ForegroundColor
+}
 $a=Get-IBActions
 if($env:IB_CASE -eq 'remote-success'){
   function Invoke-RestMethod { param($Uri,$Headers,$TimeoutSec) $script:events.Add('remote-head'); return @{sha=('a'*40)} }
@@ -45,7 +51,37 @@ $a.Dependencies={param($source,$runtime,$log)
   [IO.Directory]::CreateDirectory((Join-Path $source 'node_modules')) | Out-Null
   [IO.File]::WriteAllText((Join-Path $source 'node_modules/dependency.txt'),'new-dependency')
 }
-$a.Service={param($app) $script:events.Add('service'); return @{Name='fixture';State='Running';PathName=('"'+(Join-Path $app 'daemon/fixture.exe')+'"')}}
+$a.Service={
+  param($app)
+  $script:events.Add('service')
+  $script:fixtureService = @{Name='fixture';State='Running';ProcessId=2708;PathName=('"'+(Join-Path $app 'daemon/fixture.exe')+'"')}
+  if ($env:IB_CASE -in @('preflight-orphan','preflight-stopped-free')) {
+    $script:fixtureService.State = 'Stopped'
+    $script:fixtureService.ProcessId = 0
+  }
+  return [pscustomobject]$script:fixtureService
+}
+function Get-CimInstance {
+  [CmdletBinding()]
+  param($ClassName)
+  if ($ClassName -eq 'Win32_Service') { return [pscustomobject]$script:fixtureService }
+  if ($ClassName -eq 'Win32_Process') {
+    return @([pscustomobject]@{ProcessId=4156;ParentProcessId=5932}, [pscustomobject]@{ProcessId=5932;ParentProcessId=2708})
+  }
+  throw 'CIM inesperado no teste'
+}
+function Get-NetTCPConnection {
+  [CmdletBinding()]
+  param($State)
+  if ($State -ne 'Listen') { throw 'Estado TCP inesperado no teste' }
+  if ($env:IB_CASE -ne 'preflight-stopped-free') {
+    $port = if ($env:IB_CASE -eq 'preflight-custom-port') { 3055 } else { 3000 }
+    [pscustomobject]@{LocalPort=$port;OwningProcess=4156}
+  }
+  if ($env:IB_CASE -eq 'preflight-target-conflict') {
+    [pscustomobject]@{LocalPort=3001;OwningProcess=7777}
+  }
+}
 $a.Stop={param($svc)
   $script:events.Add('stop')
   if($env:IB_CASE -eq 'log-loss'){
@@ -57,9 +93,16 @@ $a.Start={param($svc) $script:events.Add('start')}
 $a.Health={param($port)
   $script:events.Add('health:'+$port); $script:health++
   if($script:health -gt 1 -and $port -ne 3000){throw 'HTTP rollback na porta incorreta'}
-  if($env:IB_CASE -eq 'rollback-failure' -or ($env:IB_CASE -in @('health','pbx-health') -and $script:health -eq 1)){throw 'HTTP fixture falhou.'}
+  if($env:IB_CASE -eq 'rollback-failure' -or ($env:IB_CASE -in @('health','pbx-health','rollback-declined') -and $script:health -eq 1)){throw 'HTTP fixture falhou.'}
 }
-$a.Confirm={param($message) return $false}
+$a.Confirm={
+  param($message)
+  if($message -like 'Restaurar*'){
+    $script:events.Add('confirm-rollback')
+    return $env:IB_CASE -ne 'rollback-declined'
+  }
+  return $false
+}
 $local=if($env:IB_CASE -eq 'remote-success'){$null}else{Join-Path $fixture "source d'operador & equipe! %IB_LITERAL%"}
 $held=$null
 if($env:IB_CASE -eq 'locked'){
@@ -69,7 +112,7 @@ if($env:IB_CASE -eq 'locked'){
 }
 $result=Invoke-IBUpdate -ApplicationDirectory (Join-Path $fixture "app d'operador & equipe! %IB_LITERAL%") -SourceDirectory $local -Actions $a
 if($held){$held.Dispose()}
-[IO.File]::WriteAllText((Join-Path $fixture 'result.json'),(@{Code=$result;Events=@($script:events)}|ConvertTo-Json -Depth 4))
+[IO.File]::WriteAllText((Join-Path $fixture 'result.json'),(@{Code=$result;Events=@($script:events);Console=@($script:consoleColors)}|ConvertTo-Json -Depth 4))
 exit $result
 `;
 
@@ -93,15 +136,22 @@ function fixture(t, scenario) {
     write(base, 'package-lock.json', '{}');
     write(base, 'server.js', `// ${version}`);
   }
-  write(app, '.env', 'PORT=3001\nFIXTURE_SECRET=not-for-logs');
+  const servicePort = scenario === 'preflight-custom-port' ? 3055 : 3000;
+  const envPort = {
+    'preflight-port-mismatch': '3001',
+    'preflight-target-conflict': '3001',
+    'preflight-custom-port': '"3055" # porta local',
+    'invalid-port': 'not-for-logs'
+  }[scenario] ?? String(servicePort);
+  write(app, '.env', `PORT=${envPort}\nFIXTURE_SECRET=not-for-logs`);
   if (scenario.startsWith('pbx-')) {
     const url = scenario === 'pbx-custom' ? 'https://custom.example.test' : 'https://pbx.nossatelecom.com.br';
-    write(app, '.env', `PORT=3001\r\nPBX_BASE_URL="${url}/" # manter comentario\r\nFIXTURE_SECRET=not-for-logs\r\n`);
+    write(app, '.env', `PORT=${envPort}\r\nPBX_BASE_URL="${url}/" # manter comentario\r\nFIXTURE_SECRET=not-for-logs\r\n`);
   }
   write(app, 'config/analysts_map.json', '{"local":true}');
   write(app, 'node_modules/dependency.txt', 'old-dependency');
   write(app, 'daemon/fixture.exe', 'fixture-only');
-  write(app, 'daemon/fixture.xml', '<service><executable>old-node.exe</executable><env name="PORT" value="3000"/></service>');
+  write(app, 'daemon/fixture.xml', `<service><executable>old-node.exe</executable><env name="PORT" value="${servicePort}"/></service>`);
   write(source, 'config/analysts_map.json', '{"foreign":true}');
   write(source, '.env', 'FORBIDDEN=foreign');
   write(source, '.env.backup', 'FORBIDDEN=foreign');
@@ -147,16 +197,16 @@ function fixture(t, scenario) {
 test('atualizador real prepara, protege, atualiza e valida sem perder configuracao', { skip: process.platform !== 'win32' }, t => {
   const { app, run, result } = fixture(t, 'success');
   assert.equal(run.status, 0, run.stderr + run.stdout);
-  assert.deepEqual(result.Events, ['runtime', 'npm', 'service', 'stop', 'start', 'health:3001']);
+  assert.deepEqual(result.Events, ['runtime', 'npm', 'service', 'stop', 'start', 'health:3000']);
   assert.equal(JSON.parse(fs.readFileSync(path.join(app, 'package.json'))).version, releaseVersion);
-  assert.equal(fs.readFileSync(path.join(app, '.env'), 'utf8'), 'PORT=3001\nFIXTURE_SECRET=not-for-logs');
+  assert.equal(fs.readFileSync(path.join(app, '.env'), 'utf8'), 'PORT=3000\nFIXTURE_SECRET=not-for-logs');
   assert.equal(fs.readFileSync(path.join(app, 'config/analysts_map.json'), 'utf8'), '{"local":true}');
   assert.equal(fs.readFileSync(path.join(app, 'node_modules/dependency.txt'), 'utf8'), 'new-dependency');
   const install = JSON.parse(fs.readFileSync(path.join(app, '.infoboard-installation.json'), 'utf8'));
   assert.equal(install.version, releaseVersion);
   assert.ok(Number.isFinite(Date.parse(install.installedAt)));
   assert.notEqual(install.installedAt, '2020-01-01T00:00:00.000Z');
-  assert.match(fs.readFileSync(path.join(app, 'daemon/fixture.xml'), 'utf8'), /value="3001"/);
+  assert.match(fs.readFileSync(path.join(app, 'daemon/fixture.xml'), 'utf8'), /value="3000"/);
   assert.ok(fs.existsSync(path.join(app, '.github/workflows/check.yml')));
   for (const forbidden of ['.git_old', '.env.backup', 'private.env', '.agents', '.maestri', 'agent-skills', 'AGENTS.md', 'MAESTRI-POLITICA-OPERACIONAL.md', 'docs/re', 'scripts/instalar-skills-davi.mjs']) assert.equal(fs.existsSync(path.join(app, forbidden)), false);
   const work = path.join(app, 'backups', fs.readdirSync(path.join(app, 'backups')).find(x => x.startsWith('update_')));
@@ -217,7 +267,7 @@ test('arquivo unico usa caminho remoto de revisao fixa e aplica ZIP antes prepar
   assert.equal(result.Code, 0, run.stderr + run.stdout);
   assert.deepEqual(result.Events.slice(0, 2), ['remote-head', 'remote-zip']);
   assert.equal(JSON.parse(fs.readFileSync(path.join(app, 'package.json'))).version, releaseVersion);
-  assert.equal(fs.readFileSync(path.join(app, '.env'), 'utf8'), 'PORT=3001\nFIXTURE_SECRET=not-for-logs');
+  assert.equal(fs.readFileSync(path.join(app, '.env'), 'utf8'), 'PORT=3000\nFIXTURE_SECRET=not-for-logs');
 });
 
 test('npm real prepara dependencias do lockfile no staging e troca a arvore isolada', {
@@ -227,7 +277,7 @@ test('npm real prepara dependencias do lockfile no staging e troca a arvore isol
   assert.equal(result.Code, 0, run.stderr + run.stdout);
   assert.ok(fs.existsSync(path.join(app, 'node_modules/express/package.json')));
   assert.ok(fs.existsSync(path.join(app, 'node_modules/node-windows/package.json')));
-  assert.equal(fs.readFileSync(path.join(app, '.env'), 'utf8'), 'PORT=3001\nFIXTURE_SECRET=not-for-logs');
+  assert.equal(fs.readFileSync(path.join(app, '.env'), 'utf8'), 'PORT=3000\nFIXTURE_SECRET=not-for-logs');
 });
 
 test('perda do log apos parada nao impede tentativa de rollback', { skip: process.platform !== 'win32' }, t => {
@@ -252,8 +302,72 @@ test('HTTP falha e rollback real recupera fontes, remove novos arquivos e restau
   assert.equal(fs.existsSync(path.join(app, '.github/workflows/check.yml')), false);
   assert.equal(result.Events.filter(x => x === 'npm').length, 1);
   assert.deepEqual(result.Events.slice(-3), ['stop', 'start', 'health:3000']);
+  assert.deepEqual(result.Events.slice(-4), ['confirm-rollback', 'stop', 'start', 'health:3000']);
   assert.match(run.stdout, /ROLLBACK\] CONCLUIDO/);
   assert.doesNotMatch(run.stdout, /SUCESSO:/);
+  assert.equal(result.Console.find(line => /ETAPA 7\/8.*INICIO/.test(line.Text)).Color, 'Cyan');
+  assert.equal(result.Console.find(line => /FALHA ERR_U07/.test(line.Text)).Color, 'Red');
+  assert.equal(result.Console.find(line => /\[ACAO\]/.test(line.Text)).Color, 'Yellow');
+  assert.equal(result.Console.find(line => /ROLLBACK\] CONCLUIDO/.test(line.Text)).Color, 'Green');
+});
+
+for (const [scenario, port, pid] of [
+  ['preflight-orphan', 3000, 4156],
+  ['preflight-target-conflict', 3001, 7777]
+]) {
+  test(`porta ocupada por outro processo interrompe antes da parada (${scenario})`, { skip: process.platform !== 'win32' }, t => {
+    const { app, run, result } = fixture(t, scenario);
+    assert.equal(result.Code, 1, run.stderr + run.stdout);
+    assert.deepEqual(result.Events, ['runtime', 'npm', 'service']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(app, 'package.json'))).version, '1.0.0');
+    assert.equal(fs.readFileSync(path.join(app, 'node_modules/dependency.txt'), 'utf8'), 'old-dependency');
+    assert.match(run.stdout, new RegExp(`PRECHECK: porta ${port} ocupada pelo PID ${pid}`));
+    assert.doesNotMatch(run.stdout, /ROLLBACK\] INICIO/);
+  });
+}
+
+test('servico parado com as portas livres permite atualizacao', { skip: process.platform !== 'win32' }, t => {
+  const { run, result } = fixture(t, 'preflight-stopped-free');
+  assert.equal(result.Code, 0, run.stderr + run.stdout);
+  assert.match(run.stdout, /\[PRECHECK\] Servico fixture \(Stopped\)/);
+});
+
+test('porta divergente orienta corrigir o env antes da parada', { skip: process.platform !== 'win32' }, t => {
+  const { app, run, result } = fixture(t, 'preflight-port-mismatch');
+  assert.equal(result.Code, 1, run.stderr + run.stdout);
+  assert.deepEqual(result.Events, ['runtime', 'npm', 'service']);
+  assert.match(run.stdout, /PORT=3001.*porta 3000.*Corrija manualmente para PORT=3000/);
+  assert.equal(fs.readFileSync(path.join(app, '.env'), 'utf8'), 'PORT=3001\nFIXTURE_SECRET=not-for-logs');
+  assert.match(fs.readFileSync(path.join(app, 'daemon/fixture.xml'), 'utf8'), /value="3000"/);
+});
+
+test('porta personalizada e coerente permanece em uso', { skip: process.platform !== 'win32' }, t => {
+  const { app, run, result } = fixture(t, 'preflight-custom-port');
+  assert.equal(result.Code, 0, run.stderr + run.stdout);
+  assert.ok(result.Events.includes('health:3055'));
+  assert.match(fs.readFileSync(path.join(app, '.env'), 'utf8'), /^PORT="3055" # porta local/);
+  assert.match(fs.readFileSync(path.join(app, 'daemon/fixture.xml'), 'utf8'), /value="3055"/);
+});
+
+test('porta invalida interrompe sem expor o valor do env', { skip: process.platform !== 'win32' }, t => {
+  const { run, result } = fixture(t, 'invalid-port');
+  assert.equal(result.Code, 1, run.stderr + run.stdout);
+  assert.deepEqual(result.Events, []);
+  assert.match(run.stdout, /FALHA ERR_U01.*PORT invalida/);
+  assert.doesNotMatch(run.stdout + run.stderr, /not-for-logs/);
+});
+
+test('recusar rollback preserva backup e nao faz uma segunda parada', { skip: process.platform !== 'win32' }, t => {
+  const { app, run, result } = fixture(t, 'rollback-declined');
+  assert.equal(result.Code, 3, run.stderr + run.stdout);
+  assert.deepEqual(result.Events.slice(-4), ['stop', 'start', 'health:3000', 'confirm-rollback']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(app, 'package.json'))).version, releaseVersion);
+  const backups = path.join(app, 'backups');
+  const work = path.join(backups, fs.readdirSync(backups).find(name => name.startsWith('update_')));
+  assert.ok(fs.existsSync(path.join(work, 'fontes-anteriores.zip')));
+  assert.equal(fs.readFileSync(path.join(work, 'previous-node_modules/dependency.txt'), 'utf8'), 'old-dependency');
+  assert.match(run.stdout, /ROLLBACK\] NAO AUTORIZADO/);
+  assert.doesNotMatch(run.stdout, /SUCESSO:|ROLLBACK\] INICIO/);
 });
 
 test('falha tambem no rollback termina com codigo distinto sem sucesso falso', { skip: process.platform !== 'win32' }, t => {

@@ -29,7 +29,7 @@ O BAT novo incorpora o contrato de runtime de `ensure-node.ps1` e o fluxo de `up
 | 2 — Preparar fontes | Obtém e valida o pacote, compara versões e pede confirmação para downgrade do aplicativo. No modo remoto, resolve `master` do GitHub para um commit e baixa o ZIP daquela revisão fixa. |
 | 3 — Runtime e dependências | Confere Node e executa `npm ci --omit=dev` na fonte preparada, **antes de solicitar a parada do serviço**. Se o runtime exigir reinício, interrompe aqui. |
 | 4 — Backup e serviço | Identifica exatamente o serviço vinculado à pasta, prepara sua configuração de runtime/porta e backups privados. |
-| 5 — Parada | Para somente o serviço identificado para essa instalação. |
+| 5 — Porta e parada | Confere o vínculo entre a porta e o serviço identificado. Em conflito, estado indefinido ou divergência entre o `PORT` do `.env` e o XML do serviço, interrompe antes da parada e da troca de arquivos. Se a configuração divergir, indica o valor a corrigir manualmente no `.env`. A porta padrão é 3000. Uma porta personalizada que coincida nos dois arquivos é preservada. |
 | 6 — Aplicação | Guarda dependências anteriores, aplica fontes/dependências preparadas e configuração do serviço, preservando `.env` e mapa local. |
 | 7 — Serviço e HTTP | Inicia o serviço e confere listener vinculado ao serviço e HTTP 200 em `127.0.0.1` na porta apurada. |
 | 8 — Relatório | Informa versão, resultado e diretório privado de diagnóstico. |
@@ -51,11 +51,12 @@ O retorno **3010** exige reiniciar o Windows em janela autorizada e repetir a op
 | `0` | Atualização concluída com serviço e HTTP local verificados pelo núcleo; conferir LAN/VPN e integrações. |
 | `1` | Atualização falhou ou foi cancelada; arquivos podem não ter sido aplicados ou pode ter ocorrido rollback. Ler a etapa e o resultado da recuperação. |
 | `2` | Atualização e rollback falharam; recuperação não confirmada. Preservar backups e acionar o responsável técnico. |
+| `3` | Atualização falhou após iniciar a parada ou aplicação e a restauração ficou sem autorização. O backup foi preservado. Acione o responsável técnico antes de repetir. |
 | `3010` | Reinício necessário por causa do runtime; atualização ainda não concluída. |
 
 Esses códigos são do novo fluxo e precisam ser propagados pelo BAT integrado. Não atribua esse contrato aos scripts históricos de instalação/desinstalação. Uma mensagem final ou retorno zero nesses scripts não comprova todos os efeitos.
 
-Falha após o início da parada/aplicação aciona tentativa de recuperar fontes, dependências e configuração anterior do serviço sem download. **Rollback concluído continua sendo atualização com falha**, sem mensagem de sucesso da atualização. Não desfaz instalação global de Node nem restaura todo dado externo; detalhes no guia.
+Se a atualização falhar após iniciar a parada ou aplicação, o console mostra o caminho do backup e pergunta se deve restaurar fontes, dependências e configuração anterior do serviço. Digite **S** para restaurar a partir dos arquivos locais. **N** ou **Enter** conserva o estado atual e o backup. O painel pode continuar indisponível. Uma restauração concluída encerra a tentativa de atualização com código **1**. A instalação global do Node exige tratamento próprio.
 
 ### Dados e diagnóstico privados
 

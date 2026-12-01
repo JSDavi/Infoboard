@@ -39,9 +39,9 @@
   --status-busy-bg: #fee2e2;
   --status-paused: #0369a1; /* Azul NPX */
   --status-paused-bg: #fef3c7;
-  --status-pbx-free: #047857;
-  --status-pbx-paused: #115e59;
-  --status-pbx-busy: #991b1b;
+  --status-pbx-free: #174c2c;
+  --status-pbx-paused: #173e73;
+  --status-pbx-busy: #8d1b24;
   --status-offline: #546e7a; /* Cinza NPX */
   --status-offline-bg: #f1f5f9;
 
@@ -694,6 +694,25 @@ body.fullscreen-mode .channel-header .prix-tv-pending {
 
 .chat-kanban-card:hover {
   border-color: #cbd5e1;
+}
+
+.chat-pending-open {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  padding: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+body.fullscreen-mode .chat-pending-open {
+  padding: 10px 12px;
 }
 
 .chat-kanban-client {
@@ -1625,23 +1644,13 @@ body.fullscreen-mode .analyst-name {
   font-size: 1.05rem;
 }
 
-.chat-tv-wait {
-  display: none;
-}
-
-body.fullscreen-mode .chat-kanban-snippet,
-body.fullscreen-mode .chat-pending .chat-kanban-client,
-body.fullscreen-mode .chat-pending .chat-kanban-meta:has(.chat-tv-wait) .chat-ticket-time {
-  display: none;
-}
-
-body.fullscreen-mode .chat-pending .chat-tv-wait {
-  display: inline-block;
-}
-
 body.fullscreen-mode .chat-kanban-card {
   padding: 10px 12px;
   font-size: 0.98rem;
+}
+
+body .chat-pending .chat-kanban-card {
+  padding: 0;
 }
 
 body.fullscreen-mode .chat-kanban-client {
@@ -1880,6 +1889,10 @@ body.fullscreen-mode .ticker-bar {
   flex-shrink: 0 !important;
 }
 
+body.fullscreen-mode .ticker-controls {
+  display: none;
+}
+
 .ticker-content-wrap {
   flex: 1 1 0;
   min-width: 0;
@@ -2007,6 +2020,8 @@ body.fullscreen-mode .ticker-bar {
 .help-button:focus-visible,
 .chat-pin-btn:focus-visible,
 .chat-header-name:focus-visible,
+.chat-pending-open:focus-visible,
+.prix-conversation-link:focus-visible,
 .prix-open-link:focus-visible,
 .prix-settings-btn:focus-visible,
 .prix-pane-move:focus-visible,
@@ -2949,10 +2964,6 @@ body.fullscreen-mode .ticker-pill {
   background: #202d40;
   border-color: #3c4c63;
   box-shadow: none;
-}
-
-body.fullscreen-mode .ticker-status-pill.connected {
-  background: #253449 !important;
 }
 
 body.fullscreen-mode .ticker-clock-widget {
@@ -3925,6 +3936,19 @@ body.dark-mode #voice-half .sefaz-radar-row.status-unknown .latency-text { color
 .prix-details-list .chat-kanban-snippet {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+#prix-pending-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.prix-conversation-link {
+  align-self: start;
+  justify-self: start;
+  color: var(--chat-count-ink);
+  font-size: 0.8rem;
+  font-weight: 700;
 }
 
 .visually-hidden {

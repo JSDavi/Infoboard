@@ -88,9 +88,12 @@ function initInstallationList() {
   const toggle = document.getElementById('installations-scroll-toggle');
   const dialog = document.getElementById('installation-details');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const scrollPauseMs = 12_000;
   let userEnabled;
   let pointerOver = false;
   let manualUntil = 0;
+  let advanceTimer;
+  let autoScrolling = false;
   const enabled = () => userEnabled ?? !reducedMotion.matches;
 
   function updateToggle() {
@@ -117,11 +120,27 @@ function initInstallationList() {
   list.addEventListener('click', openInstallationDetails);
   new ResizeObserver(() => updateInstallationScrollControl(list)).observe(list);
   updateToggle();
-  setInterval(() => {
+
+  function scheduleAdvance() {
+    clearTimeout(advanceTimer);
+    advanceTimer = setTimeout(advance, scrollPauseMs);
+  }
+
+  function advance() {
+    scheduleAdvance();
+    autoScrolling = false;
     if (!enabled() || document.hidden || pointerOver || list.contains(document.activeElement) ||
-        dialog.open || Date.now() < manualUntil) return;
+        dialog.open || Date.now() < manualUntil || !canScrollInstallations(list)) return;
+    autoScrolling = true;
     advanceInstallationQueue(list, reducedMotion.matches ? 'instant' : 'smooth');
-  }, 4000);
+  }
+
+  list.addEventListener('scrollend', () => {
+    if (!autoScrolling) return;
+    autoScrolling = false;
+    scheduleAdvance();
+  });
+  scheduleAdvance();
 }
 
 function renderInstallations(snapshot = { status: 'unavailable' }) {
@@ -574,6 +593,12 @@ document.addEventListener('DOMContentLoaded', () => {
     openChatAnalyst = null;
     (trigger || document.querySelector('.prix-open-link')).focus();
   });
+  const pendingDialog = document.getElementById('prix-pending-details');
+  pendingDialog.addEventListener('close', () => {
+    if (pendingDialog.open) return;
+    const trigger = document.querySelector(`[data-pending-key="${CSS.escape(pendingDialog.dataset.pendingKey)}"]`);
+    (trigger || document.getElementById('chat-kanban-board')).focus();
+  });
   fetchData();
   
   // Ciclo principal de atualização
@@ -604,7 +629,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   setInterval(() => {
     if (chatCarouselPages <= 1 || chatDraggedCard || chatPointerDown || carouselPaused ||
-        openChatAnalyst !== null || prixSettings.matches(':popover-open') || board.querySelector(':focus-visible')) return;
+        openChatAnalyst !== null || pendingDialog.open || prixSettings.matches(':popover-open') || board.querySelector(':focus-visible')) return;
     chatCarouselIndex = (chatCarouselIndex + 1) % chatCarouselPages;
     renderPrixChat(lastChatData);
   }, 8000);
@@ -676,6 +701,10 @@ async function fetchData() {
     if (response.status === 401) {
       // Ao perder acesso à rede interna, limpe os dados exibidos.
       lastChatData = null;
+      const pendingDialog = document.getElementById('prix-pending-details');
+      if (pendingDialog?.open) pendingDialog.close();
+      const pendingPreview = document.getElementById('prix-pending-preview');
+      if (pendingPreview) pendingPreview.textContent = '';
       renderInstallations({ status: 'restricted' });
       finishChatDrag();
       chatPointerDown = false;
@@ -880,21 +909,40 @@ function loadColumnOrder() {
   }
 }
 
-function renderChatTicket(ticket, slaLimit, pending = false) {
+function getPrixConversationUrl(ticket, portal) {
+  if (typeof ticket.uuid !== 'string' || !/^[\w-]+$/.test(ticket.uuid)) return null;
+  return new URL(`/tickets/${ticket.uuid}`, portal).href;
+}
+
+function renderChatTicket(ticket, slaLimit, { pendingKey = null, conversationUrl = null } = {}) {
   const slaAlert = ticket.timeSec > slaLimit;
   const sector = safeChatSector(ticket.sector);
   return `
     <li class="chat-kanban-card${slaAlert ? ' alert-card-sla' : ''}">
+      ${pendingKey === null ? '' : `<button type="button" class="chat-pending-open" data-pending-key="${escapePanelHtml(pendingKey)}" aria-haspopup="dialog" aria-controls="prix-pending-details">`}
       <span class="chat-kanban-client">${escapePanelHtml(ticket.client)}</span>
       <span class="chat-kanban-snippet">${escapePanelHtml(ticket.msg)}</span>
-      <div class="chat-kanban-meta">
-        ${pending && Number.isFinite(ticket.timeSec) && ticket.lastInteractionAt
-          ? `<span class="chat-kanban-time chat-tv-wait${slaAlert ? ' alert' : ''}">${formatTime(ticket.timeSec)}</span>`
-          : ''}
+      <span class="chat-kanban-meta">
         <time class="chat-kanban-time chat-ticket-time${slaAlert ? ' alert' : ''}"${ticket.lastInteractionAt ? ` datetime="${escapePanelHtml(ticket.lastInteractionAt)}"` : ''}>${escapePanelHtml(ticket.time || 'Sem horário')}</time>
         <span class="chat-kanban-sector ${sector}">${sector.toUpperCase()}</span>
-      </div>
+      </span>
+      ${pendingKey === null ? '' : '</button>'}
+      ${conversationUrl ? `<a class="prix-conversation-link" href="${escapePanelHtml(conversationUrl)}" target="_blank" rel="noopener noreferrer">Abrir conversa<span class="visually-hidden"> de ${escapePanelHtml(ticket.client || 'Cliente')}</span></a>` : ''}
     </li>`;
+}
+
+function openPendingConversation(ticket, trigger) {
+  const dialog = document.getElementById('prix-pending-details');
+  const link = document.getElementById('prix-pending-link');
+  const portal = document.querySelector('#prix-overview .prix-open-link').href;
+  const conversationUrl = getPrixConversationUrl(ticket, portal);
+
+  dialog.dataset.pendingKey = trigger.dataset.pendingKey;
+  document.getElementById('prix-pending-title').textContent = ticket.client || 'Cliente';
+  document.getElementById('prix-pending-preview').textContent = ticket.msg || 'Nenhuma mensagem disponível.';
+  link.href = conversationUrl || portal;
+  link.textContent = conversationUrl ? 'Abrir conversa no PrixChat' : 'Abrir PrixChat';
+  dialog.showModal();
 }
 
 function getChatAnalystKey(agent) {
@@ -918,7 +966,10 @@ function renderPrixDetails(agents) {
     ? `${tickets.length} ${tickets.length === 1 ? 'atendimento' : 'atendimentos'} · mais recentes primeiro`
     : 'Nenhum atendimento ativo.';
   const list = document.getElementById('prix-details-list');
-  const markup = tickets.map(ticket => renderChatTicket(ticket, 1800)).join('');
+  const portal = document.querySelector('#prix-overview .prix-open-link').href;
+  const markup = tickets.map(ticket => renderChatTicket(ticket, 1800, {
+    conversationUrl: getPrixConversationUrl(ticket, portal)
+  })).join('');
   if (renderedChatDetails !== markup) {
     list.innerHTML = markup;
     renderedChatDetails = markup;
@@ -990,8 +1041,12 @@ function renderPrixChat(realData) {
     column.className = 'chat-column chat-pending';
     column.innerHTML = `
       <h3 class="chat-column-header pending">Pendentes <span class="prix-pill-count">${pending.length}</span></h3>
-      <ul class="chat-cards-container">${pending.map(ticket => renderChatTicket(ticket, 300, true)).join('')}</ul>
+      <ul class="chat-cards-container">${pending.map((ticket, index) =>
+        renderChatTicket(ticket, 300, { pendingKey: ticket.uuid || ticket.id || `index-${index}` })).join('')}</ul>
     `;
+    column.querySelectorAll('.chat-pending-open').forEach((trigger, index) => {
+      trigger.addEventListener('click', () => openPendingConversation(pending[index], trigger));
+    });
     column.dataset.chatCard = PENDING_CARD;
     const header = column.querySelector('h3');
     header.draggable = true;
@@ -1041,6 +1096,7 @@ function renderPrixChat(realData) {
 
   const active = document.activeElement;
   const analystKey = container.contains(active) && active.dataset.analyst;
+  const pendingKey = container.contains(active) && active.dataset.pendingKey;
   const children = [...board.children];
   children.forEach((child, index) => {
     const current = container.children[index];
@@ -1048,8 +1104,10 @@ function renderPrixChat(realData) {
     else if (!current.isEqualNode(child)) current.replaceWith(child);
   });
   while (container.children.length > children.length) container.lastElementChild.remove();
-  if (analystKey && !container.contains(active)) {
-    const replacement = container.querySelector(`[data-analyst="${CSS.escape(analystKey)}"]`);
+  if ((analystKey || pendingKey) && !container.contains(active)) {
+    const replacement = container.querySelector(analystKey
+      ? `[data-analyst="${CSS.escape(analystKey)}"]`
+      : `[data-pending-key="${CSS.escape(pendingKey)}"]`);
     (replacement || container).focus();
   }
 }

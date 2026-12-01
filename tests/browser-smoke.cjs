@@ -124,15 +124,15 @@ async function main() {
         const pbxFreeColor = show();
         const pbxRamal = document.querySelector('[data-agent-ramal="852002"] .analyst-ramal-center');
         if (pbxRamal?.textContent.trim() !== 'PBX 852002' || pbxRamal.title !== 'Ramal PBX 852002' ||
-            pbxFreeColor.background !== 'rgb(4, 120, 87)' || pbxFreeColor.nameColor !== 'rgb(255, 255, 255)' ||
+            pbxFreeColor.background !== 'rgb(23, 76, 44)' || pbxFreeColor.nameColor !== 'rgb(255, 255, 255)' ||
             pbxFreeColor.pbxSeal !== 'PBX') {
-          return { ok: false, reason: 'PBX disponível deve exibir verde-esmeralda, texto branco e selo do ramal', pbxFreeColor };
+          return { ok: false, reason: 'PBX disponível deve exibir verde-floresta, texto branco e selo do ramal', pbxFreeColor };
         }
         agent.pbxStatus = 'Busy';
         const pbxBusyColor = show();
-        if (pbxBusyColor.background !== 'rgb(153, 27, 27)' || pbxBusyColor.nameColor !== 'rgb(255, 255, 255)' ||
+        if (pbxBusyColor.background !== 'rgb(141, 27, 36)' || pbxBusyColor.nameColor !== 'rgb(255, 255, 255)' ||
             pbxBusyColor.pbxSeal !== 'PBX') {
-          return { ok: false, reason: 'Ligação PBX deve exibir vermelho-escuro, texto branco e selo do ramal', pbxBusyColor };
+          return { ok: false, reason: 'Ligação PBX deve exibir vermelho-rubi, texto branco e selo do ramal', pbxBusyColor };
         }
         agent.pbxStatus = 'Offline';
         agent.npxOperational.status = 1; const free = show();
@@ -172,7 +172,7 @@ async function main() {
         agent.pbxStatus = 'Offline';
         const pausedAfterPbx = show();
         if (paused.css.includes('paused-with-pbx') || !pausedOnPbx.css.includes('paused-with-pbx') ||
-            pausedOnPbx.background !== 'rgb(17, 94, 89)' || pausedOnPbx.nameColor !== 'rgb(255, 255, 255)' ||
+            pausedOnPbx.background !== 'rgb(23, 62, 115)' || pausedOnPbx.nameColor !== 'rgb(255, 255, 255)' ||
             pausedOnPbx.badge !== paused.badge ||
             pausedOnPbx.background === paused.background || pausedAfterPbx.background !== paused.background ||
             pausedAfterPbx.css.includes('paused-with-pbx') || pausedOnPbx.pbxSeal !== 'PBX' ||
@@ -180,6 +180,22 @@ async function main() {
             !callDuringPause.badgeTitle.includes('no PBX durante a Pausa') ||
             pausedAfterCall.background !== pausedOnPbx.background) {
           return { ok: false, reason: 'A cor do PBX deve acompanhar a ligação e o retorno à pausa', paused, pausedOnPbx, callDuringPause, pausedAfterCall, pausedAfterPbx };
+        }
+        const wasTvMode = document.body.classList.contains('fullscreen-mode');
+        document.body.classList.add('fullscreen-mode');
+        agent.pbxStatus = 'Free';
+        const tvPaused = show();
+        agent.pbxStatus = 'Busy';
+        const tvBusy = show();
+        agent.pbxStatus = 'Free';
+        agent.npxOperational.status = 1;
+        const tvFree = show();
+        document.body.classList.toggle('fullscreen-mode', wasTvMode);
+        agent.pbxStatus = 'Offline';
+        if (tvFree.background !== pbxFreeColor.background ||
+            tvBusy.background !== pbxBusyColor.background ||
+            tvPaused.background !== pausedOnPbx.background) {
+          return { ok: false, reason: 'A paleta PBX deve ser a mesma nos modos Usuário e TV', tvFree, tvBusy, tvPaused };
         }
         agent.npxOperational.status = 0; const offlineAgain = show();
         sample.status.pbx.authenticated = false; const pbxUnknown = show();
@@ -402,11 +418,11 @@ async function main() {
   const prixCheck = await call('Runtime.evaluate', {
     expression: `(() => {
       const chat = {
-        pending: [{ client: 'Cliente na fila', timeSec: 60, msg: 'Mensagem privada de teste', lastInteractionAt: '2026-11-02T12:00:00Z' }],
+        pending: [{ id: 42, uuid: 'mock-ticket-42', client: 'Cliente na fila', time: '12:00', timeSec: 60, msg: 'Mensagem de teste', lastInteractionAt: '2026-11-02T12:00:00Z' }],
         agents: [
           { id: 1, name: 'Analista ativo', tickets: [
             { client: 'Cliente antigo', lastInteractionAt: '2026-10-30T13:00:00Z' },
-            { client: 'Cliente recente', lastInteractionAt: '2026-11-02T12:00:00Z' }
+            { client: 'Cliente recente', uuid: 'mock-active-ticket', lastInteractionAt: '2026-11-02T12:00:00Z' }
           ] },
           { id: 2, name: 'Analista sem tickets', tickets: [] }
         ]
@@ -463,11 +479,35 @@ async function main() {
       chat.pending = originalPending;
       renderPrixChat(chat);
       document.body.classList.remove('fullscreen-mode');
-      const desktopPreview = queueList().innerText.includes('Mensagem privada de teste');
+      const desktopPreview = queueList().innerText.includes('Mensagem de teste');
+      const pendingDialog = document.getElementById('prix-pending-details');
+      const pendingLink = document.getElementById('prix-pending-link');
+      const opensPendingDetails = () => {
+        queueList().querySelector('.chat-pending-open').click();
+        const opened = pendingDialog.open && pendingDialog.querySelector('h2').textContent === 'Cliente na fila' &&
+          pendingDialog.querySelector('#prix-pending-preview').textContent === 'Mensagem de teste' &&
+          pendingLink.href === 'https://app.prixchat.com.br/tickets/mock-ticket-42';
+        pendingDialog.close();
+        return opened;
+      };
+      const pendingDetailsDesktop = opensPendingDetails();
       document.body.classList.add('fullscreen-mode');
       const pendingInTv = queueList().innerText;
-      const privateTvPreview = !pendingInTv.includes('Mensagem privada de teste') &&
-        !pendingInTv.includes('Cliente na fila') && pendingInTv.includes('01:00');
+      const visibleTvPreview = pendingInTv.includes('Mensagem de teste') &&
+        pendingInTv.includes('Cliente na fila') && pendingInTv.includes('12:00');
+      const pendingDetailsTv = opensPendingDetails();
+      const footerConnectionColors = ['npx', 'prix', 'pbx'].every(service => {
+        const badge = document.getElementById('connection-status-' + service + '-ticker');
+        const original = badge.className;
+        badge.style.transition = 'none';
+        badge.className = 'status-indicator connected ticker-status-pill';
+        const onlineColor = getComputedStyle(badge).backgroundColor;
+        badge.className = 'status-indicator offline ticker-status-pill';
+        const offlineColor = getComputedStyle(badge).backgroundColor;
+        badge.className = original;
+        badge.style.transition = '';
+        return onlineColor === 'rgb(21, 128, 61)' && offlineColor !== onlineColor;
+      });
       document.body.classList.toggle('fullscreen-mode', wasFullScreen);
       const writtenLink = document.querySelector('.prix-open-link');
       const prixLink = writtenLink?.href === 'https://app.prixchat.com.br/' && writtenLink.target === '_blank';
@@ -475,6 +515,14 @@ async function main() {
       const dialog = document.getElementById('prix-details');
       const clients = [...dialog.querySelectorAll('.chat-kanban-client')].map(el => el.textContent);
       const detailsOrdered = dialog.open && clients.join('|') === 'Cliente recente|Cliente antigo';
+      const activeLinks = dialog.querySelectorAll('.prix-conversation-link');
+      const analystConversationLink = activeLinks.length === 1 &&
+        activeLinks[0].closest('li').querySelector('.chat-kanban-client').textContent === 'Cliente recente' &&
+        activeLinks[0].href === 'https://app.prixchat.com.br/tickets/mock-active-ticket' &&
+        activeLinks[0].target === '_blank' && activeLinks[0].getBoundingClientRect().height > 0;
+      document.body.classList.add('fullscreen-mode');
+      const analystConversationLinkTv = activeLinks[0]?.getBoundingClientRect().height > 0;
+      document.body.classList.toggle('fullscreen-mode', wasFullScreen);
       const dialogBounds = dialog.getBoundingClientRect();
       const detailsCentered = Math.abs(dialogBounds.left * 2 + dialogBounds.width - innerWidth) <= 2 &&
         Math.abs(dialogBounds.top * 2 + dialogBounds.height - innerHeight) <= 2;
@@ -651,11 +699,14 @@ async function main() {
       renderSefazWidget(data);
 
       const footerClock = document.querySelector('.ticker-clock-widget');
+      const footerButtons = ['ticker-motion-btn', 'pause-events-btn'].map(id => document.getElementById(id));
       const wasFullscreen = document.body.classList.contains('fullscreen-mode');
       document.body.classList.remove('fullscreen-mode');
       const clockHidden = getComputedStyle(footerClock).display === 'none';
+      const footerButtonsVisible = footerButtons.every(button => button.getBoundingClientRect().height > 0);
       document.body.classList.add('fullscreen-mode');
       const clockVisible = getComputedStyle(footerClock).display !== 'none';
+      const footerButtonsHidden = footerButtons.every(button => button.getBoundingClientRect().height === 0);
       const voicePanel = document.getElementById('voice-half');
       const voiceModes = voicePanel.querySelector('.voice-view-switch');
       const voiceControlsFullscreen = voiceModes.getBoundingClientRect().height > 0;
@@ -783,7 +834,9 @@ async function main() {
       const restored = panels.firstElementChild === overview && splitter.getAttribute('aria-valuenow') === '50';
       const metrics = { summaryOnly, showsPending, queueVisualHierarchy, volumeStyle, volumeUsesAllAnalysts, detailsHeaderStyled,
         pendingNormal, pendingFullscreen, hidesEmptyQueue, fillsReleasedColumn, prixLink, detailsOrdered, detailsCentered,
-        clockHidden, clockVisible, stackedPanels, resized, swapped, restored, allFit, rotatesOverflow, movedByDragging, groupedByDragging,
+        analystConversationLink, analystConversationLinkTv,
+        clockHidden, clockVisible, footerButtonsVisible, footerButtonsHidden, stackedPanels, resized, swapped, restored,
+        allFit, rotatesOverflow, movedByDragging, groupedByDragging,
         reorderedInColumn, pendingMoved, pendingPositionSaved, dragOnly,
         groupedScrollNormal: groupedScrollNormal.ok, groupedScrollFullscreen: groupedScrollFullscreen.ok,
         gearOpens, alphabeticalOrder, ticketOrder, manualRestored, updatesFiscalInPlace,
@@ -791,7 +844,8 @@ async function main() {
         scrollableInstallations, loopsInstallations, fullscreenMotionControl, reorderWithControls,
         voiceControlsFullscreen, supportFocused, otherQueuesFocused, voiceBalanceRestored,
         stableTvHeaders, tvPending, offlineChatSummary, pendingSummaryOnlyInTv, urgentSummaryVisible,
-        restoresAnalystFocus, desktopPreview, privateTvPreview, urgencyLabelsVisible };
+        restoresAnalystFocus, desktopPreview, visibleTvPreview, pendingDetailsDesktop, pendingDetailsTv,
+        footerConnectionColors, urgencyLabelsVisible };
       return { ok: Object.values(metrics).every(Boolean), metrics, groupedScrollNormal, groupedScrollFullscreen };
     })()`, returnByValue: true
   });

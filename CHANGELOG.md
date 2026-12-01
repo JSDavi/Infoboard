@@ -1,5 +1,14 @@
 # Historico de versoes do InfoBoard
 
+## 1.3.2 - 01/12/2026
+
+- Diferencia os estados livre, em ligação e em pausa nos cartões PBX com tons mais definidos de verde, vermelho e azul.
+- Exibe cliente, mensagem, horário e setor nos Pendentes do PrixChat também no F11. Os detalhes dos pendentes e dos analistas oferecem link direto para a conversa quando o identificador está disponível.
+- Oculta Pausar e Eventos no rodapé do F11 e usa as cores de conexão nos indicadores NPX, PRIX e PBX.
+- Mantém a lista do Monitor TEF parada por 12 segundos entre os movimentos da rolagem automática.
+- Padroniza cores, etapas numeradas e diagnósticos no instalador e no atualizador para Windows.
+- Antes de parar o painel, o atualizador confere o serviço e a porta. Em caso de divergência com o `.env`, orienta a correção manual. A restauração do backup exige confirmação.
+
 ## 1.3.1 - 30/11/2026
 
 - Redistribui os cartões automáticos no modo Livre do PrixChat quando o último pendente é puxado. Os cartões fixados mantêm a posição.

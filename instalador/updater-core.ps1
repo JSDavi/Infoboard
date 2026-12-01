@@ -74,24 +74,26 @@ function Remove-IBDependencyTree([string]$Root) {
     Remove-Item -LiteralPath $target -Recurse -Force
 }
 
-function Write-IBLog($Context, [string]$Message) {
+function Write-IBLog($Context, [string]$Message, [ConsoleColor]$Color = 'Gray') {
     $line = ('{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $Message)
-    Write-Host $line
+    Write-Host $line -ForegroundColor $Color
     if ($Context.Log) {
         try { [IO.File]::AppendAllText($Context.Log, $line + [Environment]::NewLine, [Text.Encoding]::UTF8) }
         catch {
             $Context.LogFailed = $true
             # Disco cheio/perda do log nunca pode impedir o rollback.
-            Write-Host '[AVISO LOG] Nao foi possivel gravar o registro. Preserve esta tela e confira espaco/permissoes.'
+            Write-Host '[AVISO LOG] Nao foi possivel gravar o registro. Preserve esta tela e confira espaco/permissoes.' -ForegroundColor Yellow
         }
     }
 }
 
 function Invoke-IBStage($Context, [int]$Number, [string]$Name, [scriptblock]$Work) {
     $Context.Stage = $Number
-    Write-IBLog $Context "[ETAPA $Number/8] $Name - INICIO"
+    $Context.StageName = $Name
+    Write-Host ''
+    Write-IBLog $Context "[ETAPA $Number/8] $Name - INICIO" Cyan
     & $Work
-    Write-IBLog $Context "[ETAPA $Number/8] $Name - CONCLUIDA"
+    Write-IBLog $Context "[ETAPA $Number/8] $Name - CONCLUIDA" Green
     if ($Context.LogFailed) { throw 'Nao foi possivel manter o log; confira espaco livre e permissoes.' }
 }
 
@@ -100,10 +102,13 @@ function Get-IBPort([string]$Root) {
     $envFile = Get-IBTarget $Root '.env'
     if (Test-Path -LiteralPath $envFile) {
         foreach ($line in [IO.File]::ReadAllLines($envFile)) {
-            if ($line -match '^\s*PORT\s*=\s*["'']?(\d+)["'']?\s*(?:#.*)?$') { $port = [int]$Matches[1] }
+            if ($line -cnotmatch '^\s*(?:export\s+)?PORT\s*=') { continue }
+            if ($line -cnotmatch '^\s*(?:export\s+)?PORT\s*=\s*(?<quote>["'']?)(?<port>[0-9]+)\k<quote>\s*(?:#.*)?$' -or
+                -not [int]::TryParse($Matches['port'], [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+                throw 'PORT invalida no .env. Informe a porta usada pelo servico, normalmente 3000, e tente novamente.'
+            }
         }
     }
-    if ($port -lt 1 -or $port -gt 65535) { throw 'PORT invalida no .env; corrija apenas essa configuracao.' }
     return $port
 }
 
@@ -146,6 +151,39 @@ function Get-IBRuntimePlan($Service, $Runtime, [string]$Root, [string]$Work, [in
     if (-not $portNode) { $portNode = $xml.CreateElement('env'); $portNode.SetAttribute('name','PORT'); $null = $xml.DocumentElement.AppendChild($portNode) }
     $portNode.SetAttribute('value', [string]$Port)
     return @{ Path=$xmlPath; Saved=$saved; Xml=$xml; PreviousPort=$oldPort }
+}
+
+function Test-IBServiceProcess([uint32]$OwnerId, [uint32]$ServiceId, $Processes) {
+    for ($depth = 0; $depth -lt 20 -and $OwnerId; $depth++) {
+        if ($OwnerId -eq $ServiceId) { return $true }
+        $parent = $Processes | Where-Object ProcessId -EQ $OwnerId | Select-Object -First 1
+        if (-not $parent -or $parent.ParentProcessId -eq $OwnerId) { break }
+        $OwnerId = [uint32]$parent.ParentProcessId
+    }
+    return $false
+}
+
+function Get-IBPreflightState($Service, [int]$Port, [int]$PreviousPort) {
+    $svc = Get-CimInstance Win32_Service -ErrorAction Stop | Where-Object Name -EQ $Service.Name
+    if (-not $svc -or $svc.PathName -ne $Service.PathName -or $svc.State -notin @('Running', 'Stopped')) {
+        throw 'PRECHECK: servico alterado, ausente ou em transicao. Confira services.msc.'
+    }
+
+    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop |
+        Where-Object { $_.LocalPort -in @($Port, $PreviousPort) })
+    $running = $svc.State -eq 'Running'
+    $processes = if ($running) { @(Get-CimInstance Win32_Process -ErrorAction Stop) }
+    foreach ($listener in $listeners) {
+        if (-not ($running -and (Test-IBServiceProcess $listener.OwningProcess $svc.ProcessId $processes))) {
+            throw ("PRECHECK: porta {0} ocupada pelo PID {1}, fora do servico {2} ({3}). Confirme a origem antes de atualizar." -f
+                $listener.LocalPort, $listener.OwningProcess, $svc.Name, $svc.State)
+        }
+    }
+    if ($running -and -not ($listeners | Where-Object LocalPort -EQ $PreviousPort)) {
+        throw "PRECHECK: servico em execucao sem escutar na porta anterior $PreviousPort. Confira a configuracao e os logs do servico."
+    }
+
+    return $svc
 }
 
 function Get-IBActions {
@@ -207,6 +245,7 @@ function Get-IBActions {
         }
         Service = { param($root) Get-IBService $root }
         RuntimePlan = { param($service,$runtime,$root,$work,$port) Get-IBRuntimePlan $service $runtime $root $work $port }
+        Preflight = { param($service,$port,$previousPort) Get-IBPreflightState $service $port $previousPort }
         Stop = {
             param($service)
             $current = Get-Service -Name $service.Name
@@ -232,15 +271,9 @@ function Get-IBActions {
                     if (-not $svc -or $svc.State -ne 'Running' -or $listeners.Count -eq 0) { throw 'HTTP ainda indisponivel.' }
                     $processes = @(Get-CimInstance Win32_Process)
                     foreach ($listener in $listeners) {
-                        $ownerId = [uint32]$listener.OwningProcess
-                        $owned = $false
-                        for ($depth = 0; $depth -lt 20 -and $ownerId; $depth++) {
-                            if ($ownerId -eq [uint32]$svc.ProcessId) { $owned = $true; break }
-                            $parent = $processes | Where-Object ProcessId -EQ $ownerId | Select-Object -First 1
-                            if (-not $parent -or $parent.ParentProcessId -eq $ownerId) { break }
-                            $ownerId = [uint32]$parent.ParentProcessId
+                        if (-not (Test-IBServiceProcess $listener.OwningProcess $svc.ProcessId $processes)) {
+                            throw 'HTTP pertence a outro processo; porta ocupada.'
                         }
-                        if (-not $owned) { throw 'HTTP pertence a outro processo; porta ocupada.' }
                     }
                     $res = Invoke-WebRequest -Uri ("http://127.0.0.1:$port/") -UseBasicParsing -TimeoutSec 3
                     if ($res.StatusCode -eq 200) { return }
@@ -250,12 +283,12 @@ function Get-IBActions {
             }
             throw ('HTTP nao respondeu 200 em 90 segundos. Ultima verificacao: ' + $lastFailure + ' Confira logs do servico, PORT e ocupacao da porta; nao ha confirmacao de painel funcionando.')
         }
-        Confirm = { param($message) (Read-Host ($message + ' [S/N] [N]')) -eq 'S' }
+        Confirm = { param($message) ([string](Read-Host ($message + ' [S/N] [N]'))).Trim() -eq 'S' }
     }
 }
 
 function Restore-IBUpdate($c, $actions) {
-    Write-IBLog $c '[ROLLBACK] INICIO: restaurando arquivos e dependencias anteriores, sem download.'
+    Write-IBLog $c '[ROLLBACK] INICIO: restaurando arquivos e dependencias anteriores, sem download.' Cyan
     & $actions.Stop $c.Service
     if ($c.EnvChanged) {
         [IO.File]::WriteAllBytes((Get-IBTarget $c.App '.env'), [IO.File]::ReadAllBytes((Get-IBTarget $c.Work 'configuracao.env')))
@@ -284,13 +317,14 @@ function Restore-IBUpdate($c, $actions) {
         $oldPort = if ($c.ServicePlan) { $c.ServicePlan.PreviousPort } else { $c.Port }
         & $actions.Health $oldPort $c.Service
     }
-    Write-IBLog $c '[ROLLBACK] CONCLUIDO: estado anterior restaurado; a atualizacao FALHOU.'
+    Write-IBLog $c '[ROLLBACK] CONCLUIDO: estado anterior restaurado; a atualizacao FALHOU.' Green
 }
 
 function Invoke-IBUpdate {
     param([string]$ApplicationDirectory, [string]$SourceDirectory, [hashtable]$Actions)
-    $c = @{ App=$null; Work=$null; Log=$null; Lock=$null; LogFailed=$false; Stage=1; Changed=$false; NewDeps=$false; OldDepsMoved=$false; NewFiles=@(); WasRunning=$false; ServicePlan=$null; EnvChanged=$false }
+    $c = @{ App=$null; Work=$null; Log=$null; Lock=$null; LogFailed=$false; Stage=1; StageName='Validar pasta e permissoes'; Changed=$false; NewDeps=$false; OldDepsMoved=$false; NewFiles=@(); WasRunning=$false; ServicePlan=$null; EnvChanged=$false }
     try {
+        Write-Host '[ETAPA 1/8] Validar pasta e permissoes - INICIO' -ForegroundColor Cyan
         $c.App = Assert-IBPath $ApplicationDirectory
         if ($c.App -eq [IO.Path]::GetPathRoot($c.App).TrimEnd('\') -or $c.App -eq $env:USERPROFILE -or $c.App -eq $env:WINDIR) { throw 'Pasta de sistema/raiz recusada.' }
         $installed = Test-IBPackage $c.App
@@ -303,8 +337,8 @@ function Invoke-IBUpdate {
         catch { throw 'Outra atualizacao pode estar em andamento, ou o bloqueio nao pode ser criado. Confira antes de tentar novamente.' }
         $c.Work = Protect-IBPath (Join-Path $private ('update_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '_' + [guid]::NewGuid().ToString('N'))) -Directory
         $c.Log = Protect-IBPath (Join-Path $c.Work 'atualizacao.log')
-        Write-IBLog $c '[ETAPA 1/8] Pasta e permissoes privadas validadas - CONCLUIDA'
         $c.Port = Get-IBPort $c.App
+        Write-IBLog $c "[ETAPA 1/8] Pasta e permissoes privadas validadas - CONCLUIDA (porta $($c.Port))" Green
         Invoke-IBStage $c 2 'Preparar pacote e conferir versao' {
             $c.Source = Assert-IBPath (& $Actions.Source $c.Work $SourceDirectory)
             $new = Test-IBPackage $c.Source
@@ -323,7 +357,6 @@ function Invoke-IBUpdate {
         }
         Invoke-IBStage $c 4 'Backup privado e identificar servico desta instalacao' {
             $c.Service = & $Actions.Service $c.App
-            $c.WasRunning = $c.Service.State -eq 'Running'
             $c.ServicePlan = & $Actions.RuntimePlan $c.Service $c.Runtime $c.App $c.Work $c.Port
             $envFile = Get-IBTarget $c.App '.env'
             if ([IO.File]::Exists($envFile)) {
@@ -352,7 +385,16 @@ function Invoke-IBUpdate {
             foreach ($rel in $c.Files) { $null = Get-IBTarget $c.App $rel }
             $null = Get-IBTarget $c.App 'node_modules'
         }
-        Invoke-IBStage $c 5 'Parar somente o servico vinculado a esta pasta' {
+        Invoke-IBStage $c 5 'Conferir portas e parar somente o servico vinculado' {
+            $previousPort = if ($c.ServicePlan) { $c.ServicePlan.PreviousPort } else { $c.Port }
+            $currentService = & $Actions.Preflight $c.Service $c.Port $previousPort
+            $c.WasRunning = $currentService.State -eq 'Running'
+            if ($previousPort -ne $c.Port) {
+                throw ("PRECHECK: o .env informa PORT={0} e o servico usa a porta {1}. Corrija manualmente para PORT={1} no .env e execute o atualizador novamente." -f
+                    $c.Port, $previousPort)
+            }
+            Write-IBLog $c ("[PRECHECK] Servico {0} ({1}); porta {2} conferida." -f
+                $currentService.Name, $currentService.State, $c.Port) Green
             # Marcar antes da parada: uma falha apos parar exige recuperacao do estado.
             $c.Changed = $true
             & $Actions.Stop $c.Service
@@ -407,7 +449,7 @@ function Invoke-IBUpdate {
             } finally {
                 if ([IO.File]::Exists($tempMetadata)) { [IO.File]::Delete($tempMetadata) }
             }
-            Write-IBLog $c ('SUCESSO: versao ' + $c.Version + '; http://localhost:' + $c.Port + '; .env e mapa local preservados.')
+            Write-IBLog $c ('SUCESSO: versao ' + $c.Version + '; http://localhost:' + $c.Port + '; .env e mapa local preservados.') Green
             Write-IBLog $c ('Backup e diagnostico privados: ' + $c.Work)
         }
         return 0
@@ -416,18 +458,38 @@ function Invoke-IBUpdate {
         # nossos e tipo/linha da excecao, sem despejar objetos, env ou transcricoes.
         $failure = $_
         $known = $failure.Exception.Message
-        if ($known -notmatch '^(Informe |Link |Caminho |Pacote |Identidade |Pasta |Origem |Outra |Permiss|Nao foi |Esperado |PORT |npm |Node |NODE_|HTTP |Backup |Downgrade )') { $known = 'Falha operacional; confira o detalhe tecnico e a etapa abaixo.' }
-        Write-IBLog $c ("FALHA ERR_U{0:00}: {1}" -f $c.Stage, $known)
+        if ($known -notmatch '^(Informe |Link |Caminho |Pacote |Identidade |Pasta |Origem |Outra |Permiss|Nao foi |Esperado |PORT |PRECHECK: |npm |Node |NODE_|HTTP |Backup |Downgrade )') { $known = 'Falha operacional; confira o detalhe tecnico e a etapa abaixo.' }
+        Write-Host ''
+        Write-IBLog $c ("FALHA ERR_U{0:00} [ETAPA {0}/8] {1}: {2}" -f $c.Stage, $c.StageName, $known) Red
         Write-IBLog $c ('Tipo: ' + $failure.Exception.GetType().Name + '; linha do payload: ' + $failure.InvocationInfo.ScriptLineNumber)
-        Write-IBLog $c 'Acao: confira caminho, permissoes, internet/proxy, espaco livre e services.msc. Nao compartilhe .env ou backups. Corrija a causa antes de tentar novamente.'
+        $tip = switch ($c.Stage) {
+            1 { 'Confira a pasta da instalacao, a linha PORT do .env, as permissoes e se outro atualizador esta aberto.' }
+            2 { 'Confira o acesso ao GitHub ou a origem do pacote local e confirme a versao pretendida.' }
+            3 { 'Confira o diagnostico do Node e o npm.log privado. Verifique proxy, acesso ao registro npm e espaco livre.' }
+            4 { 'Confira o servico vinculado a esta pasta, o XML do wrapper, as permissoes e o espaco para o backup.' }
+            5 { 'Confira o servico em services.msc e o processo que escuta na porta. Resolva o conflito com o responsavel tecnico antes de repetir.' }
+            6 { 'Confira espaco livre, permissoes de gravacao e arquivos bloqueados na pasta da instalacao.' }
+            7 { 'Confira o estado do servico, quem escuta na porta esperada e os logs do servico. Teste http://127.0.0.1:' + $c.Port + '/.' }
+            8 { 'Confira espaco livre e permissoes para gravar os metadados da versao na pasta da instalacao.' }
+        }
+        Write-IBLog $c ('[ACAO] ' + $tip) Yellow
+        if ($c.Work) { Write-IBLog $c ('Diagnostico privado: ' + $c.Work) }
         if ($c.Changed) {
+            Write-IBLog $c ('[BACKUP] Disponivel em: ' + $c.Backup) Yellow
+            Write-IBLog $c '[AVISO] Se recusar, o estado atual sera mantido. O painel pode continuar indisponivel.' Yellow
+            $restoreConfirmed = $false
+            try { $restoreConfirmed = & $Actions.Confirm 'Restaurar os arquivos e o servico a partir do backup agora?' }
+            catch { Write-IBLog $c '[AVISO] Nao foi possivel receber a confirmacao.' Yellow }
+            if (-not $restoreConfirmed) {
+                Write-IBLog $c '[ROLLBACK] NAO AUTORIZADO. Backup preservado. Acione o responsavel tecnico antes de executar outra atualizacao.' Yellow
+                return 3
+            }
             try { Restore-IBUpdate $c $Actions }
             catch {
-                Write-IBLog $c ('ROLLBACK FALHOU: ' + $_.Exception.GetType().Name + '. Nao ha confirmacao de recuperacao. Preserve a pasta de backup e acione o responsavel tecnico.')
+                Write-IBLog $c ('ROLLBACK FALHOU: ' + $_.Exception.GetType().Name + '. Recuperacao nao confirmada. Preserve o backup e confira os logs do servico com o responsavel tecnico.') Red
                 return 2
             }
         } else { Write-IBLog $c 'Arquivos da aplicacao nao substituidos; parada do painel nao solicitada.' }
-        if ($c.Work) { Write-IBLog $c ('Diagnostico privado: ' + $c.Work) }
         if ($failure.Exception.Message -like '*NODE_REBOOT_REQUIRED*') { return 3010 }
         return 1
     } finally {
@@ -450,7 +512,9 @@ function Start-IBUpdater([string]$Self) {
                 return 1
             }
         }
-        Write-Host 'INFOBOARD - ATUALIZADOR AUTONOMO / 8 ETAPAS'
+        Write-Host '============================================================' -ForegroundColor Cyan
+        Write-Host '  INFOBOARD | ATUALIZADOR DO SERVIDOR | 8 ETAPAS' -ForegroundColor Cyan
+        Write-Host '============================================================' -ForegroundColor Cyan
         $here = Split-Path -Parent $Self
         $app = $null
         foreach ($candidate in @($here, (Split-Path -Parent $here))) {

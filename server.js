@@ -1129,6 +1129,7 @@ async function runUpdateCycle() {
         
         const ticketObj = {
           id: ticket.id,
+          uuid: ticket.uuid,
           client: contactName,
           msg: lastMsg,
           time: timeStr,

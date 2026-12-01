@@ -83,7 +83,7 @@ cls
 echo ===============================================================================
 echo                    !C_CYAN!!C_BOLD!INFOBRASIL - INSTALADOR DO INFOBOARD TV!C_RESET!
 echo ===============================================================================
-echo !C_GRAY!  Versao: 1.3.1 ^| Pacote local de distribuicao!C_RESET!
+echo !C_GRAY!  Versao: 1.3.2 ^| Pacote local de distribuicao!C_RESET!
 echo.
 echo !C_BOLD!Etapas do Assistente de Instalacao:!C_RESET!
 echo   !C_CYAN![ 1/6 ]!C_RESET! Verificacao e Preparacao do Node.js LTS
@@ -144,7 +144,7 @@ if not defined NODE_VER (
     call :ERRO_FATAL "ETAPA 1/6 - Node.js" "104" "Node.js validado mas indisponivel nesta sessao." "Confira o runtime e os logs privados do instalador."
     exit /b 1
 )
-echo   !C_GREEN![OK] Node.js e npm compativeis: !NODE_VER!!C_RESET!
+echo   !C_GREEN![OK 1/6] Node.js e npm compativeis: !NODE_VER!!C_RESET!
 echo.
 
 :: =============================================================================
@@ -295,7 +295,7 @@ if not exist "!TARGET_DIR!\server.js" (
     exit /b 1
 )
 
-echo   !C_GREEN![OK] Estrutura de arquivos do Infoboard TV validada com sucesso!!C_RESET!
+echo   !C_GREEN![OK 2/6] Estrutura de arquivos do InfoBoard validada.!C_RESET!
 echo.
 
 :: =============================================================================
@@ -429,15 +429,16 @@ echo.
 :: ETAPA 4/6: INSTALACAO DE DEPENDENCIAS (NPM CI)
 :: =============================================================================
 :ETAPA_4
+echo   !C_GREEN![OK 3/6] Configuracao da instalacao pronta.!C_RESET!
+echo -------------------------------------------------------------------------------
+echo !C_CYAN!!C_BOLD![ ETAPA 4/6 ] Instalacao de Dependencias de Producao (npm ci)!C_RESET!
+echo -------------------------------------------------------------------------------
 powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; try { . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:TARGET_DIR 'instalador/pbx-config.ps1')))); Invoke-IBPbxInstallMigration $env:TARGET_DIR } catch { Write-Host 'Falha na migracao PBX; configuracao exige verificacao.'; exit 1 }"
 if errorlevel 1 (
     call :ERRO_FATAL "ETAPA 4/6 - PBX" "406" "Migracao PBX nao confirmada." "Confira permissoes e o backup privado do .env."
     exit /b 1
 )
-echo -------------------------------------------------------------------------------
-echo !C_CYAN!!C_BOLD![ ETAPA 4/6 ] Instalacao de Dependencias de Producao (npm ci)!C_RESET!
-echo -------------------------------------------------------------------------------
-echo   !C_GRAY!* Executando 'npm ci --omit=dev' em '!TARGET_DIR!'...!C_RESET!
+echo   !C_CYAN![EM EXECUCAO] npm ci --omit=dev em '!TARGET_DIR!'.!C_RESET!
 
 if not exist "!TARGET_DIR!\package-lock.json" (
     call :ERRO_FATAL "ETAPA 4/6 - Lockfile" "402" "package-lock.json ausente." "Utilize o pacote homologado completo."
@@ -445,12 +446,13 @@ if not exist "!TARGET_DIR!\package-lock.json" (
 )
 cd /d "!TARGET_DIR!"
 call npm ci --omit=dev
-if %errorLevel% neq 0 (
-    call :ERRO_FATAL "ETAPA 4/6 - Dependencias NPM" "401" "Falha na instalacao dos pacotes Node.js." "Verifique sua conexao de internet ou bloqueio de firewall corporativo para o registro npmjs.org."
+set "IB_NPM_EXIT=!errorlevel!"
+if not "!IB_NPM_EXIT!"=="0" (
+    call :ERRO_FATAL "ETAPA 4/6 - Dependencias NPM" "401" "npm ci retornou !IB_NPM_EXIT!. Dependencias nao confirmadas." "Confira a saida do npm acima, acesso ao registry.npmjs.org, proxy e espaco livre."
     exit /b 1
 )
 
-echo   !C_GREEN![OK] Todas as dependencias foram instaladas com sucesso!!C_RESET!
+echo   !C_GREEN![OK 4/6] Dependencias instaladas.!C_RESET!
 echo.
 
 :: =============================================================================
@@ -471,9 +473,13 @@ if %errorLevel% neq 0 (
     echo   !C_YELLOW![AVISO] Modulo NetSecurity indisponivel. Aplicando regra via netsh advfirewall...!C_RESET!
     netsh advfirewall firewall delete rule name="Infoboard TV (Porta 3000)" >nul 2>&1
     netsh advfirewall firewall add rule name="Infoboard TV (Porta 3000)" dir=in action=allow protocol=TCP localport=3000 >nul 2>&1
+    if errorlevel 1 (
+        call :ERRO_FATAL "ETAPA 5/6 - Firewall" "501" "A regra de entrada da porta 3000 nao foi criada." "Confira a elevacao e as politicas corporativas do Firewall do Windows."
+        exit /b 1
+    )
 )
 
-echo   !C_GREEN![OK] Regra de Firewall configurada com sucesso para a porta 3000!!C_RESET!
+echo   !C_GREEN![OK 5/6] Regra de Firewall criada para a porta 3000.!C_RESET!
 echo.
 
 :: =============================================================================
@@ -484,7 +490,7 @@ echo ---------------------------------------------------------------------------
 echo !C_CYAN!!C_BOLD![ ETAPA 6/6 ] Registro do Servico Windows e Atalhos!C_RESET!
 echo -------------------------------------------------------------------------------
 
-echo   !C_GRAY!* Registrando servico nativo 'Infoboard TV' (inicializacao automatica no boot)...!C_RESET!
+echo   !C_CYAN![EM EXECUCAO] Registrando o servico Windows 'Infoboard TV'.!C_RESET!
 cd /d "!TARGET_DIR!"
 
 if exist "!TARGET_DIR!\instalador\install_service.js" (
@@ -547,7 +553,7 @@ set "LOCAL_IP=127.0.0.1"
 :: =============================================================================
 :: FINALIZACAO E SUMARIO ANALITICO DE SUCESSO
 :: =============================================================================
-cls
+echo   !C_GREEN![OK 6/6] Registro do servico e da versao concluido.!C_RESET!
 echo ===============================================================================
 echo            !C_GREEN!!C_BOLD!INSTALACAO DO INFOBOARD TV CONCLUIDA COM SUCESSO!!C_RESET!
 echo ===============================================================================
@@ -581,7 +587,6 @@ set "ERR_CODE=%~2"
 set "ERR_MSG=%~3"
 set "ERR_FIX=%~4"
 
-cls
 echo.
 echo ===============================================================================
 echo                !C_RED!!C_BOLD![FALHA CRITICA NA INSTALACAO DO INFOBOARD TV]!C_RESET!
@@ -598,6 +603,7 @@ echo ---------------------------------------------------------------------------
 echo.
 
 :: Gravar registro de erro em arquivo de log
+ver >nul
 (
     echo [!DATE! !TIME!] FALHA NA INSTALACAO
     echo Etapa: !ERR_STEP!
@@ -606,8 +612,11 @@ echo.
     echo Acao Recomendada: !ERR_FIX!
     echo -------------------------------------------------------------------------------
 ) >> "%~dp0instalacao_erro.log" 2>nul
-
-echo !C_GRAY!Um arquivo de diagnostico detalhado foi salvo em: '%~dp0instalacao_erro.log'!C_RESET!
+if errorlevel 1 (
+    echo !C_YELLOW![AVISO] Falha ao gravar o log. Preserve a saida acima e confira as permissoes da pasta.!C_RESET!
+) else (
+    echo !C_WHITE!Diagnostico salvo em: "%~dp0instalacao_erro.log"!C_RESET!
+)
 echo.
 echo Pressione qualquer tecla para encerrar...
 pause >nul
