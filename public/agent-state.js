@@ -76,8 +76,8 @@
 
     const hasRealPhoneSrc = isRealClientPhone(srcText);
     const hasRealPhoneDst = isRealClientPhone(dstText);
-    // Registro confirmado pelo PBX tem precedencia sobre qualquer estado de fila NPX.
-    // Isso impede que um unico analista pareca conectado aos dois servicos.
+    // O registro PBX identifica a conexão; uma chamada NPX atual e confirmada
+    // pode coexistir com o PBX livre.
     const isPbxRegistered = agent.pbxStatus === 'Free' || agent.pbxStatus === 'Busy';
     const isRealPbxCall = agent.pbxStatus === 'Busy';
     const isPbxConfirmedDisconnected = agent.pbxMonitorConfirmed === true && agent.pbxStatus === 'Offline';
@@ -89,7 +89,8 @@
     const hasNpxOperationalStatus = npxOperationalStatus !== null;
     const npxSipRegistered = isPbxRegistered && !useNpxOperational ? false :
       getNpxSipRegistration(agent, { explicitOnly: requireNpxSipConfirmation });
-    const isNpxQueuePresent = !isPbxRegistered && agent.npxQueuePresent === true;
+    const confirmedNpxBusyWithPbxFree = agent.pbxStatus === 'Free' && npxOperationalStatus === 2;
+    const isNpxQueuePresent = (!isPbxRegistered || confirmedNpxBusyWithPbxFree) && agent.npxQueuePresent === true;
     const isNpxOperationalUnknown = isNpxQueuePresent && useNpxOperational && !hasNpxOperationalStatus;
     // No contrato novo, apenas o monitor atual determina o estado operacional.
     // Sem o campo, preservar o modo estrito anterior por compatibilidade.
@@ -105,7 +106,8 @@
     const isRealNpxCall = isNpxQueueOnline && npxStatus === 2 && (hasRealPhoneSrc || hasRealPhoneDst);
     const isPaused = isNpxQueueOnline && (agent.paused == 1 || npxStatus === -1 ||
       (!useNpxOperational && (npxStatus === 5 || isSrcPauseName || isDstPauseName)));
-    const isNpxBusy = isNpxQueueOnline && useNpxOperational && npxStatus === 2 && !isPaused;
+    const isNpxBusy = isNpxQueueOnline && useNpxOperational && npxStatus === 2 &&
+      (!isPaused || confirmedNpxBusyWithPbxFree);
     const isNpxRinging = isNpxQueueOnline && useNpxOperational && npxStatus === 5 && !isPaused;
 
     return {
@@ -161,6 +163,7 @@
   function getAgentPriority(agent) {
     const state = getAgentConnectionState(agent);
     if (state.isRealPbxCall) return 1;
+    if (state.isPbxRegistered && state.isNpxBusy) return 2;
     if (state.isPaused) return 3;
     if (state.isRealNpxCall || state.isNpxBusy || state.isNpxRinging) return 2;
     if (state.isPbxRegistered) return 4;

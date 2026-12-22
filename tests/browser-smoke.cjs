@@ -46,9 +46,9 @@ async function main() {
   ws.addEventListener('message', event => {
     const msg = JSON.parse(event.data);
     if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
+      const { method, resolve, reject } = pending.get(msg.id);
       pending.delete(msg.id);
-      msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+      msg.error ? reject(new Error(`${method}: ${msg.error.message}`)) : resolve(msg.result);
     }
     if (msg.method === 'Runtime.exceptionThrown') {
       const e = msg.params.exceptionDetails;
@@ -61,7 +61,7 @@ async function main() {
   await ready;
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++serial;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { method, resolve, reject });
     ws.send(JSON.stringify({ id, method, params }));
   });
   await call('Runtime.enable');
@@ -134,6 +134,88 @@ async function main() {
             pbxBusyColor.pbxSeal !== 'PBX') {
           return { ok: false, reason: 'Ligação PBX deve exibir vermelho-rubi, texto branco e selo do ramal', pbxBusyColor };
         }
+        agent.pbxNumber = '5585900000000';
+        agent.pbxDurationStr = '18:26';
+        agent.pbxDirection = 1;
+        show();
+        const callCard = document.querySelector('[data-agent-ramal="852002"]');
+        const callBadge = () => callCard.querySelector('.status-text-badge');
+        const callArrow = () => callBadge().querySelector('.dir-badge');
+        const directionIn = getComputedStyle(callBadge()).backgroundColor === 'rgb(214, 248, 230)' &&
+          getComputedStyle(callArrow()).backgroundColor === 'rgb(7, 94, 70)' &&
+          getComputedStyle(callArrow(), '::before').transform === 'matrix(-1, 0, 0, -1, 0, 0)';
+        agent.pbxDirection = 0;
+        show();
+        const directionOut = getComputedStyle(callBadge()).backgroundColor === 'rgb(219, 234, 255)' &&
+          getComputedStyle(callArrow()).backgroundColor === 'rgb(25, 70, 142)' &&
+          getComputedStyle(callArrow()).placeItems === 'center' &&
+          getComputedStyle(callArrow(), '::before').transform === 'none';
+        const track = callBadge().querySelector('.badge-scroll-track');
+        const timer = callBadge().querySelector('.badge-time');
+        const makeNarrow = (card, text) => {
+          for (const width of [295, 270, 320, 245, 345, 370, 390]) {
+            card.style.inlineSize = width + 'px';
+            const visible = text.parentElement.clientWidth;
+            if (visible >= 16 && visible < text.offsetWidth - 1) return;
+          }
+        };
+        makeNarrow(callCard, track);
+        const narrowWidths = [track.parentElement.clientWidth, track.offsetWidth];
+        updateVoiceLabelMotion(track.parentElement);
+        const animation = track.getAnimations()[0];
+        if (animation) animation.currentTime = 0;
+        const timerStart = timer.getBoundingClientRect().left;
+        if (animation) animation.currentTime = animation.effect.getTiming().duration * 0.15;
+        const timerMoves = timer.getBoundingClientRect().left < timerStart - 1;
+        const frames = animation?.effect.getKeyframes();
+        const scrollsLeftOnly = frames?.length === 2 &&
+          parseFloat(frames[0].transform.slice(11)) > 0 &&
+          parseFloat(frames[1].transform.slice(11)) < 0 &&
+          animation.effect.getTiming().easing === 'linear';
+        agent.pbxDurationStr = '18:31';
+        show();
+        const movesWholePill = !!animation && timerMoves && track.contains(callArrow()) &&
+          track.contains(timer) && callBadge().querySelector('.badge-scroll-track') === track &&
+          track.getAnimations()[0] === animation && timer.textContent === '18:31' &&
+          timer.getAnimations().length === 0;
+        callCard.style.inlineSize = '700px';
+        updateVoiceLabelMotion(track.parentElement);
+        const stopsWhenItFits = track.getAnimations().length === 0;
+        callCard.style.removeProperty('inline-size');
+        agent.pbxDurationStr = '01:02:00';
+        show();
+        const keepsLongCallAlert = callBadge().classList.contains('alert') &&
+          getComputedStyle(callBadge()).backgroundColor === 'rgb(239, 68, 68)';
+        if (!(directionIn && directionOut && movesWholePill && scrollsLeftOnly && stopsWhenItFits && keepsLongCallAlert)) {
+          return { ok: false, reason: 'Direção ou rolagem da pílula de ligação', directionIn, directionOut,
+            movesWholePill, scrollsLeftOnly, stopsWhenItFits, keepsLongCallAlert, narrowWidths, animationStarted: !!animation,
+            sameTrack: animation?.effect.target === track, timer: timer.textContent };
+        }
+        delete agent.pbxDurationStr;
+        delete agent.pbxNumber;
+        delete agent.pbxDirection;
+        agent.pbxStatus = 'Free';
+        agent.npxOperational.status = 2;
+        agent.dst = '85900000000';
+        agent.time = '00:03:20';
+        const npxWithPbxFree = show();
+        const activeNpxRamal = document.querySelector('[data-agent-ramal="2002"] .analyst-ramal-center');
+        if (!npxWithPbxFree.css.includes('status-2') || npxWithPbxFree.category !== 'busy' ||
+            !npxWithPbxFree.badge.includes('85900000000') || !npxWithPbxFree.badge.includes('00:03:20') ||
+            activeNpxRamal?.textContent.trim() !== 'NPX 2002') {
+          return { ok: false, reason: 'PBX livre deve mostrar ligação NPX confirmada e ramal NPX', npxWithPbxFree };
+        }
+        delete agent.dst;
+        const busyWithoutNumber = show();
+        if (!busyWithoutNumber.css.includes('status-2') || !busyWithoutNumber.badge.includes('Ocupado na NPX')) {
+          return { ok: false, reason: 'PBX livre deve mostrar monitor NPX ocupado sem inventar numero', busyWithoutNumber };
+        }
+        agent.npxOperational.status = 1;
+        const afterNpxCall = show();
+        if (!afterNpxCall.css.includes('status-pbx-free') || afterNpxCall.pbxSeal !== 'PBX') {
+          return { ok: false, reason: 'PBX deve voltar ao verde ao encerrar ligação NPX', afterNpxCall };
+        }
+        delete agent.time;
         agent.pbxStatus = 'Offline';
         agent.npxOperational.status = 1; const free = show();
         const npxRamal = document.querySelector('[data-agent-ramal="2002"] .analyst-ramal-center');
@@ -162,7 +244,17 @@ async function main() {
         dept.agents.pop();
         delete agent.dst;
         agent.npxOperational.status = 5; const ringing = show();
+        agent.pause_name = 'Procedimento de testes da equipe';
         agent.npxOperational.status = -1; const paused = show();
+        const pauseCard = document.querySelector('[data-agent-ramal="2002"]');
+        const pauseTrack = pauseCard.querySelector('.pause-status-pill .badge-scroll-track');
+        makeNarrow(pauseCard, pauseTrack);
+        updateVoiceLabelMotion(pauseTrack.parentElement);
+        const pauseScrolls = pauseTrack.getAnimations().length === 1 &&
+          pauseTrack.contains(pauseCard.querySelector('.badge-time')) &&
+          pauseTrack.contains(pauseCard.querySelector('.pause-pill-icon'));
+        pauseCard.style.removeProperty('inline-size');
+        if (!pauseScrolls) return { ok: false, reason: 'Ícone, nome e tempo da pausa devem rolar juntos quando cortados' };
         agent.pbxStatus = 'Free';
         const pausedOnPbx = show();
         agent.pbxStatus = 'Busy';

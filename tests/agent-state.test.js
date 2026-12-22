@@ -411,7 +411,7 @@ test('monitor status 5 nao vira pausa por status ou nomes residuais da fila', t 
   assert.equal(getAgentCategory(disconnected), 'offline');
 });
 
-test('PBX prevalece sobre monitor valido ou invalido preservando SIP no contrato estrito', t => {
+test('PBX registrado preserva SIP e permite chamada NPX confirmada quando PBX livre', t => {
   t.mock.method(Date, 'now', () => operationalNow);
   for (const pbxStatus of ['Free', 'Busy']) {
     for (const sip of [null, true, false]) {
@@ -421,24 +421,38 @@ test('PBX prevalece sobre monitor valido ou invalido preservando SIP no contrato
           pbxNumber: '85988887777', pbxDirection: 0
         });
         const state = getAgentConnectionState(agent);
+        const npxCall = pbxStatus === 'Free' && status === 2;
         assert.equal(state.connectionSource, 'pbx');
         assert.equal(state.npxSipRegistered, sip);
-        assert.equal(state.isNpxQueueOnline, false);
+        assert.equal(state.isNpxQueueOnline, npxCall);
         assert.equal(state.isNpxQueueDisconnected, false);
         assert.equal(state.isNpxOperationalUnknown, false);
         assert.equal(state.isNpxRinging, false);
-        assert.equal(state.isNpxBusy, false);
-        assert.equal(state.isRealNpxCall, false);
-        assert.equal(state.isPaused, false);
-        assert.equal(state.isCallActive, pbxStatus === 'Busy');
-        assert.equal(getAgentCategory(agent), pbxStatus === 'Busy' ? 'busy' : 'free');
-        assert.equal(getAgentPriority(agent), pbxStatus === 'Busy' ? 1 : 4);
+        assert.equal(state.isNpxBusy, npxCall);
+        assert.equal(state.isRealNpxCall, npxCall);
+        assert.equal(state.isPaused, npxCall);
+        assert.equal(state.isCallActive, pbxStatus === 'Busy' || npxCall);
+        assert.equal(getAgentCategory(agent), pbxStatus === 'Busy' || npxCall ? 'busy' : 'free');
+        assert.equal(getAgentPriority(agent), pbxStatus === 'Busy' ? 1 : npxCall ? 2 : 4);
         assert.deepEqual(getAgentDisplayedCall(agent), pbxStatus === 'Busy'
           ? { source: 'pbx', number: '85988887777', outbound: true }
-          : { source: null, number: 'Em Ligação', outbound: false });
+          : npxCall ? { source: 'npx', number: '85999998888', outbound: true }
+            : { source: null, number: 'Em Ligação', outbound: false });
       }
     }
   }
+});
+
+test('PBX livre fica ocupado com ligação NPX sem telefone e volta a livre ao encerrar ou expirar', t => {
+  t.mock.method(Date, 'now', () => operationalNow);
+  const agent = operationalAgent(2, { pbxStatus: 'Free', src: '2018' });
+  assert.equal(getAgentConnectionState(agent).isNpxBusy, true);
+  assert.equal(getAgentCategory(agent), 'busy');
+  assert.equal(getAgentDisplayedCall(agent).source, null);
+  agent.npxOperational.observedAt = new Date(operationalNow - 30001).toISOString();
+  assert.equal(getAgentCategory(agent), 'free');
+  agent.npxOperational = { ...agent.npxOperational, status: 1, observedAt: new Date(operationalNow).toISOString() };
+  assert.equal(getAgentCategory(agent), 'free');
 });
 
 test('monitor exige fila presente mesmo com observacao valida e SIP true', t => {

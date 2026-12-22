@@ -1,5 +1,11 @@
 # Historico de versoes do InfoBoard
 
+## 1.3.3 - 22/12/2026
+
+- Corrige a classificação quando o PBX está livre e o monitor NPX confirma ligação ativa. Exibe o ramal e os dados da chamada NPX, incluindo ligações internas ou ocupação sem número confirmado.
+- Centraliza as setas de direção das ligações externas e colore as pílulas de entrada em verde e de saída em azul.
+- Em espaço reduzido, aplica rolagem contínua da direita para a esquerda ao conteúdo completo das pílulas de ligação e pausa. O cronômetro continua sendo atualizado durante o movimento. Respeita a preferência de movimento reduzido.
+
 ## 1.3.2 - 01/12/2026
 
 - Diferencia os estados livre, em ligação e em pausa nos cartões PBX com tons mais definidos de verde, vermelho e azul.

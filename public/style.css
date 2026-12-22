@@ -1333,6 +1333,25 @@ body.fullscreen-mode .analyst-ramal-center {
   flex-shrink: 0;
 }
 
+.badge-scroll-viewport {
+  display: block;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.badge-scroll-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: middle;
+  inline-size: max-content;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .badge-scroll-track { inline-size: 100%; }
+}
+
 .status-text-badge.status-1 { background-color: var(--status-free-bg); color: #065f46; }
 .status-text-badge.status-2 { background-color: var(--status-busy-bg); color: #991b1b; }
 .status-text-badge.status-5 { background-color: var(--status-paused-bg); color: #92400e; }
@@ -1723,29 +1742,38 @@ body.fullscreen-mode .main-header .clock-widget .date-label {
   color: #991b1b !important;
 }
 
-/* Badges de Direção da Ligação (NPX) */
+/* Indicadores de direção das ligações externas (NPX e PBX). */
 .dir-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
   border-radius: 50%;
-  margin-right: 6px;
-  font-size: 0.65rem;
-  vertical-align: middle;
+  color: #fff;
+  background-color: var(--direction-ink);
 }
 
-.dir-badge.inbound {
-  background-color: #d1fae5; /* Verde sólido claro */
-  color: #065f46; /* Verde escuro para contraste */
-  border: 1px solid #10b981; /* Borda verde */
+.dir-badge::before {
+  content: '';
+  inline-size: 10px;
+  block-size: 10px;
+  background: currentColor;
+  clip-path: polygon(50% 0%, 100% 47%, 66% 47%, 66% 100%, 34% 100%, 34% 47%, 0% 47%);
 }
 
-.dir-badge.outbound {
-  background-color: #dbeafe; /* Azul sólido claro */
-  color: #1e40af; /* Azul escuro para contraste */
-  border: 1px solid #3b82f6; /* Borda azul */
+.dir-badge.inbound::before { transform: rotate(180deg); }
+
+.call-direction-inbound { --direction-bg: #d6f8e6; --direction-ink: #075e46; }
+.call-direction-outbound { --direction-bg: #dbeaff; --direction-ink: #19468e; }
+
+.status-text-badge:is(.call-direction-inbound, .call-direction-outbound) {
+  border-radius: 999px;
+  padding-inline: 3px 7px;
+}
+
+.status-text-badge:is(.call-direction-inbound, .call-direction-outbound):not(.alert) {
+  background-color: var(--direction-bg);
+  color: var(--direction-ink);
 }
 
 /* Botão de Fixar / Pausar Coluna de Chat */

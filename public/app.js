@@ -1265,6 +1265,62 @@ function setVoiceMetricsExpanded(card, expanded) {
   card.querySelector('.analyst-metrics-drawer').hidden = !expanded;
 }
 
+const voiceLabelMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const voiceLabels = new Map();
+
+function updateVoiceLabelMotion(label) {
+  const state = voiceLabels.get(label);
+  if (!state) return;
+  const width = label.clientWidth;
+  const contentWidth = state.track.offsetWidth;
+  const distance = !voiceLabelMotion.matches && width > 0 && contentWidth > width + 1
+    ? width + contentWidth : 0;
+  if (distance === state.distance && (!distance || width === state.width)) return;
+  state.distance = distance;
+  state.width = width;
+  state.animation?.cancel();
+  const millisecondsPerPixel = 40;
+  // A faixa sai totalmente pela esquerda e reaparece pela direita.
+  // O atraso negativo começa com o texto já visível.
+  state.animation = distance ? state.track.animate([
+    { transform: `translateX(${width}px)` },
+    { transform: `translateX(-${contentWidth}px)` }
+  ], {
+    duration: distance * millisecondsPerPixel,
+    delay: -width * millisecondsPerPixel,
+    easing: 'linear',
+    iterations: Infinity
+  }) : null;
+}
+
+const voiceLabelObserver = new ResizeObserver(entries => {
+  const labels = new Set(entries.map(({ target }) => target.closest('.badge-scroll-viewport')));
+  labels.forEach(updateVoiceLabelMotion);
+});
+voiceLabelMotion.addEventListener('change', () => voiceLabels.forEach((state, label) => updateVoiceLabelMotion(label)));
+
+function syncVoiceLabels() {
+  for (const [label, { track, animation }] of voiceLabels) {
+    if (label.isConnected) continue;
+    animation?.cancel();
+    voiceLabelObserver.unobserve(label);
+    voiceLabelObserver.unobserve(track);
+    voiceLabels.delete(label);
+  }
+  for (const track of document.querySelectorAll('#voice-half .badge-scroll-track')) {
+    const label = track.parentElement;
+    if (voiceLabels.has(label)) continue;
+    voiceLabels.set(label, { track, distance: 0, animation: null });
+    voiceLabelObserver.observe(label);
+    voiceLabelObserver.observe(track);
+  }
+}
+
+function renderVoiceBadgeContent(icon, text, time) {
+  const safeText = escapePanelHtml(text);
+  return `<span class="badge-scroll-viewport"><span class="badge-scroll-track"><span class="badge-detail-label">${icon}<span class="badge-detail-text" title="${safeText}">${safeText}</span></span><span class="badge-divider">|</span><span class="badge-time">${escapePanelHtml(time)}</span></span></span>`;
+}
+
 function patchVoiceCard(current, update) {
   if (current.className !== update.className) current.className = update.className;
   if (current.title !== update.title) current.title = update.title;
@@ -1284,9 +1340,21 @@ function patchVoiceCard(current, update) {
 
   const badge = current.querySelector('.analyst-row-main > .status-text-badge');
   const replacementBadge = update.querySelector('.analyst-row-main > .status-text-badge');
-  if (badge && !replacementBadge) badge.remove();
-  else if (badge && !badge.isEqualNode(replacementBadge)) badge.replaceWith(replacementBadge);
-  else if (!badge && replacementBadge) current.querySelector('.analyst-ramal-center').before(replacementBadge);
+  if (badge && replacementBadge) {
+    const time = badge.querySelector('.badge-time');
+    const nextTime = replacementBadge.querySelector('.badge-time');
+    const label = badge.querySelector('.badge-detail-label');
+    const sameLabel = label?.isEqualNode(replacementBadge.querySelector('.badge-detail-label'));
+    const sameAttributes = badge.attributes.length === replacementBadge.attributes.length &&
+      Array.from(badge.attributes).every(({ name, value }) => replacementBadge.getAttribute(name) === value);
+    // O cronômetro atualiza sem recriar a faixa animada.
+    if (time && nextTime && sameLabel && sameAttributes) {
+      if (time.textContent !== nextTime.textContent) time.textContent = nextTime.textContent;
+    } else if (!badge.isEqualNode(replacementBadge)) {
+      badge.replaceWith(replacementBadge);
+    }
+  } else if (badge) badge.remove();
+  else if (replacementBadge) current.querySelector('.analyst-ramal-center').before(replacementBadge);
 }
 
 function updateUI(data) {
@@ -1505,9 +1573,9 @@ function updateUI(data) {
         // 6. Offline (Cinza)
         agents.sort((a, b) => {
           const stateA = resolveAgentRealPauseState(a, getAgentConnectionState(a));
-          const priorityA = (stateA.isPaused && !stateA.connection.isCallActive) ? 3 : getAgentPriority(a);
+          const priorityA = (stateA.isPaused && !stateA.connection.isCallActive && !stateA.connection.isNpxBusy) ? 3 : getAgentPriority(a);
           const stateB = resolveAgentRealPauseState(b, getAgentConnectionState(b));
-          const priorityB = (stateB.isPaused && !stateB.connection.isCallActive) ? 3 : getAgentPriority(b);
+          const priorityB = (stateB.isPaused && !stateB.connection.isCallActive && !stateB.connection.isNpxBusy) ? 3 : getAgentPriority(b);
           
           if (priorityA !== priorityB) {
             return priorityA - priorityB;
@@ -1541,20 +1609,21 @@ function updateUI(data) {
             isOverLimit = (pauseSeconds >= pauseLimit);
           }
 
-          const ramalDisplay = connection.isPbxRegistered
+          const { source: activeCallSource, number: realNumber, outbound: isOutbound } = getAgentDisplayedCall(agent);
+          const usesPbxRamal = connection.isPbxRegistered && activeCallSource !== 'npx' && !connection.isNpxBusy;
+          const ramalDisplay = usesPbxRamal
             ? String(agent.pbxExtension || agent.ramal || '')
             : String(agent.code || agent.extension || agent.ramal || '').slice(-4);
-          const ramalSource = connection.isPbxRegistered ? ' PBX' : connection.isNpxQueueOnline ? ' NPX' : '';
+          const ramalSource = usesPbxRamal ? ' PBX' : connection.isNpxQueueOnline ? ' NPX' : '';
           if (card.dataset) {
             card.dataset.agentRamal = ramalDisplay;
             card.dataset.agentQueue = key;
           }
 
           // Numero, direcao e duracao devem ser do mesmo ramal exibido no card.
-          const { source: activeCallSource, number: realNumber, outbound: isOutbound } = getAgentDisplayedCall(agent);
-          const dirIcon = isOutbound 
-            ? `<span class="dir-badge outbound" title="Chamada Realizada (Saída)"><i class="fa-solid fa-arrow-up-long"></i></span>`
-            : `<span class="dir-badge inbound" title="Chamada Recebida (Entrada)"><i class="fa-solid fa-arrow-down-long"></i></span>`;
+          const callDirection = isOutbound ? 'outbound' : 'inbound';
+          const directionLabel = isOutbound ? 'Chamada realizada (saída)' : 'Chamada recebida (entrada)';
+          const dirIcon = `<span class="dir-badge ${callDirection}" role="img" aria-label="${directionLabel}" title="${directionLabel}"></span>`;
 
           // Tempo e Duração Real da Chamada (separado do tempo de pausa)
           let formattedCallTime = '00:00';
@@ -1581,26 +1650,26 @@ function updateUI(data) {
           }
 
           if (isPaused && isCallActive) {
-            statusClass = activeCallSource === 'pbx' ? 'status-pbx-busy' : 'status-5';
+            statusClass = activeCallSource === 'pbx' ? 'status-pbx-busy' : connection.isPbxRegistered ? 'status-2' : 'status-5';
 
             badgeHtml = `
-              <span class="status-text-badge status-2 ${isLongCall ? 'alert' : ''}" title="Ligação ativa${activeCallSource === 'pbx' ? ' no PBX' : ''} durante a Pausa (${escapePanelHtml(pauseName)}) ${isLongCall ? ' - EXCEDEU 1 HORA!' : ''}">
-                <span class="badge-detail-label">${dirIcon}<span class="badge-detail-text">${escapePanelHtml(realNumber)}</span></span><span class="badge-divider">|</span><span class="badge-time">${escapePanelHtml(formattedCallTime)}</span>
+              <span class="status-text-badge status-2 call-direction-${callDirection} ${isLongCall ? 'alert' : ''}" title="Ligação ativa${activeCallSource === 'pbx' ? ' no PBX' : ''} durante a Pausa (${escapePanelHtml(pauseName)}) ${isLongCall ? ' - EXCEDEU 1 HORA!' : ''}">
+                ${renderVoiceBadgeContent(dirIcon, realNumber, formattedCallTime)}
               </span>
             `;
           } else if (isCallActive) {
             statusClass = isRealNpxCall ? 'status-2' : 'status-pbx-busy';
 
             badgeHtml = `
-              <span class="status-text-badge status-2 ${isLongCall ? 'alert' : ''}" title="${isLongCall ? 'ATENDIMENTO EXCEDEU 1 HORA!' : 'Em Ligação'}">
-                <span class="badge-detail-label">${dirIcon}<span class="badge-detail-text">${escapePanelHtml(realNumber)}</span></span><span class="badge-divider">|</span><span class="badge-time">${escapePanelHtml(formattedCallTime)}</span>
+              <span class="status-text-badge status-2 call-direction-${callDirection} ${isLongCall ? 'alert' : ''}" title="${isLongCall ? 'ATENDIMENTO EXCEDEU 1 HORA!' : 'Em Ligação'}">
+                ${renderVoiceBadgeContent(dirIcon, realNumber, formattedCallTime)}
               </span>
             `;
-          } else if (isPaused) {
+          } else if (isPaused && !connection.isNpxBusy) {
             statusClass = 'status-5';
             statusLabel = pauseName;
             badgeHtml = buildPausePillHtml(statusLabel, agent.time || '00:00', isOverLimit);
-          } else if (connection.isPbxRegistered) {
+          } else if (connection.isPbxRegistered && !connection.isNpxBusy) {
             statusClass = 'status-pbx-free';
             badgeHtml = '';
           } else if (!npxMonitorAvailable) {
@@ -1664,10 +1733,10 @@ function updateUI(data) {
           if (isOverLimit) card.classList.add('alert-blink');
 
           const platformLabel = ramalSource
-            ? `<span class="analyst-ramal-source${connection.isPbxRegistered ? ' analyst-ramal-source-pbx' : ''}">${ramalSource.trim()}</span> `
+            ? `<span class="analyst-ramal-source${usesPbxRamal ? ' analyst-ramal-source-pbx' : ''}">${ramalSource.trim()}</span> `
             : '';
           const ramalRightHtml = ramalDisplay
-            ? `<span class="analyst-ramal-center" title="Ramal${ramalSource} ${escapePanelHtml(ramalDisplay)}">${platformLabel}${escapePanelHtml(ramalDisplay)}</span>`
+            ? `<span class="analyst-ramal-center" title="Ramal${ramalSource} ${escapePanelHtml(ramalDisplay)}${connection.isPbxRegistered && !usesPbxRamal ? ' · PBX conectado' : ''}">${platformLabel}${escapePanelHtml(ramalDisplay)}</span>`
             : '<span class="analyst-ramal-center"></span>';
 
           const compactStatus = ({
@@ -1739,6 +1808,7 @@ function updateUI(data) {
   });
 
   // 4. Calcula contagens agregadas do painel de Voz
+  syncVoiceLabels();
   const totalComercial = data.departments['InfoBrasil_Comercial']?.agents_online || 0;
   const totalFinan = data.departments['Infobrasil_finan']?.agents_online || 0;
   const totalSped = data.departments['InfoBrasil_SPED_Fiscal']?.agents_online || 0;
@@ -2273,7 +2343,8 @@ function buildPausePillHtml(statusLabel, timeStr, isOverLimit) {
     ? ''
     : ` style="--pause-pill-bg:${visual.bg};--pause-pill-border:${visual.border};--pause-pill-text:${visual.text};--pause-pill-accent:${visual.color};"`;
   const titleText = isOverLimit ? 'Em Pausa (TEMPO LIMITE EXCEDIDO!)' : 'Em Pausa';
-  return `<span class="status-text-badge status-5 pause-status-pill pause-cat-${visual.category} ${isOverLimit ? 'alert' : ''}" data-pause-category="${visual.category}"${styleAttr} title="${titleText}" aria-label="Pausa observada: ${escapePanelHtml(statusLabel)}"><span class="badge-detail-label"><i class="${escapePanelHtml(visual.icon)} pause-pill-icon" aria-hidden="true"></i><span class="badge-detail-text">${escapePanelHtml(statusLabel)}</span></span><span class="badge-divider">|</span><span class="badge-time">${escapePanelHtml(timeStr || '00:00')}</span></span>`;
+  const icon = `<i class="${escapePanelHtml(visual.icon)} pause-pill-icon" aria-hidden="true"></i>`;
+  return `<span class="status-text-badge status-5 pause-status-pill pause-cat-${visual.category} ${isOverLimit ? 'alert' : ''}" data-pause-category="${visual.category}"${styleAttr} title="${titleText}" aria-label="Pausa observada: ${escapePanelHtml(statusLabel)}">${renderVoiceBadgeContent(icon, statusLabel, timeStr || '00:00')}</span>`;
 }
 
 function resolveAgentRealPauseState(agent, baseConnection) {
